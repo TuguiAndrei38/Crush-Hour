@@ -331,6 +331,11 @@ namespace CrushHour
             public CrowdInstance[] instances;
             public GraphicsBuffer buffer;
             public int count;
+            // the view camera's own copy (control room window): only the people it can see, near enough for a model
+            public CrowdInstance[] viewInstances;
+            public GraphicsBuffer viewBuffer;
+            public RenderParams[] viewParams;
+            public int viewCount;
         }
 
         readonly CrowdSimulation sim;
@@ -357,6 +362,65 @@ namespace CrushHour
         /// <summary>Evening phases: beats of music played so far (continuous), or negative for no music. Dancers move with it.</summary>
         [System.NonSerialized] public float beatTime = -1f;
         readonly Matrix4x4[] childShirts = new Matrix4x4[16], childBoxes = new Matrix4x4[16];
+
+        // Control room window: the operator camera gets its own culled crowd (see SetViewCamera).
+        Camera viewCamera;
+        bool viewActive, viewReady;
+        int viewLayer;
+        float viewLodSq;
+        readonly Plane[] viewPlanes = new Plane[6];
+        RenderParams[] viewBoxParams;
+        RenderParams viewShirtParams;
+        Matrix4x4[][] viewBoxes;
+        int[] viewBoxCounts;
+
+        /// <summary>
+        /// Control room: the operator camera (looking out of the window) draws its own crowd on <paramref name="layer"/>:
+        /// animated models only for the people inside its view and within <paramref name="lodDistance"/> m, a plain box
+        /// for those further away, nothing for the rest. The other cameras keep the full crowd on the dual-detail layers,
+        /// which the operator camera must cull. <paramref name="active"/> = the window is in view this frame.
+        /// </summary>
+        public void SetViewCamera(Camera camera, int layer, bool active, float lodDistance)
+        {
+            viewCamera = camera;
+            viewActive = active && camera != null && dual && Animated;
+            viewLodSq = lodDistance * lodDistance;
+            if (!viewActive) return;
+            if (viewReady && viewLayer == layer) return;
+            viewLayer = layer;
+            viewReady = true;
+            foreach (var g in groups)
+            {
+                if (g.viewBuffer == null)
+                {
+                    g.viewInstances = new CrowdInstance[g.instances.Length];
+                    g.viewBuffer = new GraphicsBuffer(GraphicsBuffer.Target.Structured, g.instances.Length, Marshal.SizeOf<CrowdInstance>());
+                }
+                var properties = new MaterialPropertyBlock();
+                properties.SetBuffer("_Instances", g.viewBuffer);
+                g.viewParams = new RenderParams[g.animatedParams.Length];
+                for (int sub = 0; sub < g.viewParams.Length; sub++)
+                {
+                    g.viewParams[sub] = g.animatedParams[sub];
+                    g.viewParams[sub].matProps = properties;
+                    g.viewParams[sub].layer = layer;
+                    g.viewParams[sub].camera = camera;
+                }
+            }
+            viewBoxParams = (RenderParams[])stateParams.Clone();
+            for (int st = 0; st < viewBoxParams.Length; st++)
+            {
+                viewBoxParams[st].layer = layer;
+                viewBoxParams[st].camera = camera;
+                viewBoxParams[st].shadowCastingMode = ShadowCastingMode.Off;
+            }
+            EnsureChildParams();
+            viewShirtParams = childShirtParams;
+            viewShirtParams.layer = layer;
+            viewShirtParams.camera = camera;
+            viewBoxes ??= Allocate(StateCount, sim.count);
+            viewBoxCounts ??= new int[StateCount];
+        }
         int childShirtCount, childBoxCount;
         static readonly Color ChildRed = new(1f, 0.06f, 0.04f);
 
@@ -460,8 +524,16 @@ namespace CrushHour
         {
             System.Array.Clear(cubeCounts, 0, cubeCounts.Length);
             System.Array.Clear(markerCounts, 0, markerCounts.Length);
-            foreach (var g in groups) g.count = 0;
+            foreach (var g in groups) g.count = g.viewCount = 0;
             childShirtCount = childBoxCount = 0;
+            bool view = viewActive && viewCamera != null;
+            Vector3 viewPos = Vector3.zero;
+            if (view)
+            {
+                GeometryUtility.CalculateFrustumPlanes(viewCamera, viewPlanes);
+                viewPos = viewCamera.transform.position;
+                System.Array.Clear(viewBoxCounts, 0, viewBoxCounts.Length);
+            }
             float now = Time.time;
             var cubeUpright = new Vector3(0.42f, 1f, 0.42f);
             var cubeLying = new Vector3(0.42f, 0.18f, 0.9f);
@@ -500,10 +572,22 @@ namespace CrushHour
                 }
 
                 var rotation = Quaternion.Euler(0f, facing[i], 0f);
+                // Operator camera through the window: in view at all, and near enough for the model?
+                bool inView = false, nearView = false;
+                if (view)
+                {
+                    var centre = new Vector3(p.x, 0.9f, p.y);
+                    inView = true;
+                    for (int pl = 0; pl < 6; pl++)
+                        if (viewPlanes[pl].GetDistanceToPoint(centre) < -2f) { inView = false; break; }
+                    nearView = inView && (centre - viewPos).sqrMagnitude <= viewLodSq;
+                }
                 if (dual && !isChild)
                 {
                     var box = down || isSurfer ? cubeLying : attack ? new Vector3(0.5f, 0.55f, 0.5f) : choking ? new Vector3(0.42f, 0.8f, 0.42f) : new Vector3(0.5f, 1.7f, 0.5f);
-                    cubes[s][cubeCounts[s]++] = Matrix4x4.TRS(new Vector3(p.x, isSurfer ? 1.75f : box.y * 0.5f, p.y), rotation, box);
+                    var boxMatrix = Matrix4x4.TRS(new Vector3(p.x, isSurfer ? 1.75f : box.y * 0.5f, p.y), rotation, box);
+                    cubes[s][cubeCounts[s]++] = boxMatrix;
+                    if (inView && !nearView) viewBoxes[s][viewBoxCounts[s]++] = boxMatrix;
                 }
                 var bodyScale = isChild ? new Vector3(0.62f, 0.62f, 0.62f) : Vector3.one;
                 float lift = 0f;
@@ -575,11 +659,13 @@ namespace CrushHour
                     }
                     if (!synced) animClock[i] = Mathf.Repeat(animClock[i] + dt * cyclesPerSecond, 1f);
                     int k = (int)clip;
-                    group.instances[group.count++] = new CrowdInstance
+                    var instance = new CrowdInstance
                     {
                         objectToWorld = matrix,
                         anim = new Vector4(animClock[i] * group.model.clipFrames[k], group.model.clipStart[k], group.model.clipFrames[k], 0f),
                     };
+                    group.instances[group.count++] = instance;
+                    if (nearView || (inView && isChild)) group.viewInstances[group.viewCount++] = instance; // a lost child is always a model
                 }
                 else
                 {
@@ -589,7 +675,11 @@ namespace CrushHour
             }
 
             if (childBoxCount > 0) Draw(childBoxParams, cube, 0, childBoxes, childBoxCount);
-            if (childShirtCount > 0) Draw(childShirtParams, cube, 0, childShirts, childShirtCount);
+            if (childShirtCount > 0)
+            {
+                Draw(childShirtParams, cube, 0, childShirts, childShirtCount);
+                if (view) Draw(viewShirtParams, cube, 0, childShirts, childShirtCount);
+            }
             if (!UsesModels)
             {
                 for (int s = 0; s < StateCount; s++) Draw(stateParams[s], cube, 0, cubes[s], cubeCounts[s]);
@@ -603,6 +693,12 @@ namespace CrushHour
                     group.buffer.SetData(group.instances, 0, 0, group.count);
                     for (int sub = 0; sub < group.animatedParams.Length; sub++)
                         Graphics.RenderMeshPrimitives(group.animatedParams[sub], group.model.mesh, sub, group.count);
+                    if (view && group.viewCount > 0)
+                    {
+                        group.viewBuffer.SetData(group.viewInstances, 0, 0, group.viewCount);
+                        for (int sub = 0; sub < group.viewParams.Length; sub++)
+                            Graphics.RenderMeshPrimitives(group.viewParams[sub], group.model.mesh, sub, group.viewCount);
+                    }
                 }
                 else
                 {
@@ -616,6 +712,7 @@ namespace CrushHour
                 {
                     Draw(simpleParams[s], cube, 0, cubes[s], cubeCounts[s]);
                     Draw(markerParams[s], cube, 0, markers[s], markerCounts[s]);
+                    if (view) Draw(viewBoxParams[s], cube, 0, viewBoxes[s], viewBoxCounts[s]);
                 }
                 return;
             }
@@ -630,7 +727,7 @@ namespace CrushHour
 
         public void Dispose()
         {
-            foreach (var group in groups) group.buffer?.Release();
+            foreach (var group in groups) { group.buffer?.Release(); group.viewBuffer?.Release(); }
             if (childMaterial != null) Object.Destroy(childMaterial);
             childMaterial = null;
         }

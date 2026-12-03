@@ -160,6 +160,7 @@ namespace CrushHour
 
             SetLayer(Root.gameObject, RoomLayer);
             SetupBoard();
+            LiftMinimap();
             SetupInfo();
             SetupAtmosphere();
             TakeCamera(camera);
@@ -242,6 +243,7 @@ namespace CrushHour
             // still submitted to this camera every frame, plus a shadow pass for them.
             camera.cullingMask = 1 << RoomLayer;
             NoShadows(camera);
+            camera.allowHDR = false;   // no bloom or tonemapping needs it: a cheaper 8-bit colour buffer
             camera.fieldOfView = fieldOfView;
             yaw = pitch = 0f;
             seat = EyePos;

@@ -110,6 +110,12 @@ namespace CrushHour
         /// Every frame after the view is placed: the operator camera draws the venue (and the crowd) only while the
         /// window is in view; facing the desk it draws just the room, which is much cheaper.
         /// </summary>
+        /// <summary>The operator camera is looking out of the window this frame (it draws the venue).</summary>
+        public bool VenueInView => venueInView;
+
+        [Tooltip("Through the window, people further than this (m) from the operator are drawn as plain boxes instead of animated models.")]
+        public float windowCrowdLod = 55f;
+
         void UpdateWindowView()
         {
             if (OperatorCamera == null) return;
@@ -122,8 +128,10 @@ namespace CrushHour
             if (see == venueInView && viewMaskSet) return;
             viewMaskSet = true;
             venueInView = see;
+            // Through the window the crowd comes from the renderer's own culled draw for this camera (layer 0, see
+            // CrowdRenderer.SetViewCamera), so both full-crowd layers are culled here.
             OperatorCamera.cullingMask = see
-                ? ~((1 << CaptionLayer) | (1 << MinimapLayer) | (1 << CrowdSimpleLayer) | (1 << TaskMarkerLayer))
+                ? ~((1 << CaptionLayer) | (1 << MinimapLayer) | (1 << CrowdSimpleLayer) | (1 << CrowdDetailLayer) | (1 << TaskMarkerLayer))
                 : 1 << RoomLayer;
             OperatorCamera.farClipPlane = see ? 400f : 60f;
         }

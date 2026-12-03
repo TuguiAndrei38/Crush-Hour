@@ -48,12 +48,13 @@ namespace CrushHour
             glass.EnableKeyword("_EMISSION");
             glass.SetColor("_EmissionColor", new Color(0.015f, 0.03f, 0.05f));
             ownedBoardMaterials.Add(glass);
-            Prim(root, PrimitiveType.Quad, glass, Vector3.zero, new Vector3(InfoWidth, InfoHeight, 1f), Quaternion.identity);
+            // The glass sits 3 mm in front of the bezel face and the text 3 mm in front of the glass (no z-fighting flicker).
+            Prim(root, PrimitiveType.Quad, glass, new Vector3(0f, 0f, -0.003f), new Vector3(InfoWidth, InfoHeight, 1f), Quaternion.identity);
 
-            var title = InfoText(root, name + " title", new Vector3(-InfoWidth * 0.47f, InfoHeight * 0.45f, -0.002f), 0.016f, TextAnchor.UpperLeft);
+            var title = InfoText(root, name + " title", new Vector3(-InfoWidth * 0.47f, InfoHeight * 0.45f, -0.006f), 0.016f, TextAnchor.UpperLeft);
             title.text = $"<b>{heading}</b>";
             title.color = new Color(1f, 0.78f, 0.2f);
-            var body = InfoText(root, name + " text", new Vector3(-InfoWidth * 0.47f, InfoHeight * 0.28f, -0.002f), 0.0105f, TextAnchor.UpperLeft);
+            var body = InfoText(root, name + " text", new Vector3(-InfoWidth * 0.47f, InfoHeight * 0.28f, -0.006f), 0.0105f, TextAnchor.UpperLeft);
             body.color = new Color(0.85f, 0.9f, 0.95f);
             return (title, body);
         }
@@ -76,6 +77,35 @@ namespace CrushHour
             mr.shadowCastingMode = ShadowCastingMode.Off;
             text.gameObject.layer = RoomLayer;
             return text;
+        }
+
+        [Tooltip("How far the desk's minimap screen is raised (m), so the control board in front doesn't hide its lower part.")]
+        public float minimapLift = 0.11f;
+
+        /// <summary>
+        /// Raises the desk's Minimap_Screen by <see cref="minimapLift"/> and puts a plastic bezel behind it (it would float
+        /// above its console otherwise). Runs in Build, before the screen surfaces are taken from the mesh.
+        /// </summary>
+        void LiftMinimap()
+        {
+            if (Desk == null || minimapLift <= 0f) return;
+            Transform screen = null;
+            foreach (var t in Desk.GetComponentsInChildren<Transform>(true))
+                if (t.name.StartsWith("Minimap_Screen")) { screen = t; break; }
+            if (screen == null) return;
+            screen.position += Root.up * minimapLift;
+
+            // Desk model: the screen spans x ±0.24, from (y 0.773, z -0.324) to (y 0.883, z -0.570) in desk space.
+            var up = new Vector3(0f, 0.110f, -0.246f).normalized;   // along the screen, bottom to top
+            var normal = Vector3.Cross(up, Vector3.right).normalized; // facing the operator (up and towards +z)
+            if (normal.y < 0f) normal = -normal;
+            var center = DeskPos + new Vector3(0f, 0.828f + minimapLift, -0.447f);
+            var rotation = Quaternion.LookRotation(-normal, up);
+            const float depth = 0.09f;
+            Prim(Root, PrimitiveType.Cube, RoomMaterial("M_Monitor_Plastic"), center - normal * (depth * 0.5f + 0.004f), new Vector3(0.53f, 0.31f, depth), rotation);
+            // a block under it down to the console, so it reads as one raised unit
+            float top = 0.773f + minimapLift - 0.02f; // just under the screen's lower edge
+            Prim(Root, PrimitiveType.Cube, RoomMaterial("M_Monitor_Plastic"), DeskPos + new Vector3(0f, (0.75f + top) * 0.5f, -0.45f), new Vector3(0.4f, top - 0.75f, 0.16f), Quaternion.identity);
         }
 
         GameObject Prim(Transform parent, PrimitiveType type, Material material, Vector3 localPos, Vector3 scale, Quaternion localRot)

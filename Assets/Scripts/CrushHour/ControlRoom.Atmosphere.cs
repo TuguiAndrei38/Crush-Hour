@@ -233,13 +233,32 @@ namespace CrushHour
         }
 
         /// <summary>CCTV cameras skip shadows, post-processing and anti-aliasing (cheaper).</summary>
-        static void CheapCamera(Camera cam)
+        void CheapCamera(Camera cam)
         {
             var data = cam.GetUniversalAdditionalCameraData();
             if (data == null) return;
             data.renderShadows = false;
             data.renderPostProcessing = false;
             data.antialiasing = AntialiasingMode.None;
+            LeanRenderer(cam);
+        }
+
+        [Tooltip("Renderer (index in the URP asset's renderer list) for the CCTV, video wall and minimap cameras: PC_Renderer_CCTV, without SSAO. -1 = the default renderer.")]
+        public int cctvRendererIndex = 1;
+
+        /// <summary>
+        /// Off-screen cameras: the renderer without SSAO (no depth-normals prepass and AO pass per CCTV render) and no
+        /// copies of the depth and colour buffers (nothing they draw reads them).
+        /// </summary>
+        void LeanRenderer(Camera cam)
+        {
+            var data = cam.GetUniversalAdditionalCameraData();
+            if (data == null) return;
+            var asset = UniversalRenderPipeline.asset;
+            if (cctvRendererIndex >= 0 && asset != null && cctvRendererIndex < asset.rendererDataList.Length)
+                data.SetRenderer(cctvRendererIndex);
+            data.requiresDepthOption = CameraOverrideOption.Off;
+            data.requiresColorOption = CameraOverrideOption.Off;
         }
 
         // ---------------------------------------------------------------- Sounds (made in code)

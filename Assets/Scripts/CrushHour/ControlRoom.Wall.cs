@@ -65,6 +65,7 @@ namespace CrushHour
             wallCamera.aspect = wallPixelWidth / (float)wallPixelHeight;
             wallCamera.enabled = false;
             if (!wallShadows) CheapCamera(wallCamera);
+            else LeanRenderer(wallCamera);
             wallCaption = MakeCaption(wallCamera, font, "Caption", TextAnchor.UpperLeft, new Vector2(-0.95f, 0.93f), 0.045f);
             wallTitle = MakeCaption(wallCamera, font, "Switch Title", TextAnchor.MiddleCenter, new Vector2(0f, 0f), 0.09f);
             SetupWallEvening(font);

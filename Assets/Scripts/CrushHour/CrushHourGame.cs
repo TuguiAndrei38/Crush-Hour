@@ -645,6 +645,7 @@ namespace CrushHour
             UpdateViews();
             UpdateSmoke(paused ? 0f : phase == Phase.Results ? Time.deltaTime : Time.deltaTime * Speeds[speedIndex]);
             crowdRenderer.ShowMarkers = stateMarkers;
+            if (InControlRoom) crowdRenderer.SetViewCamera(controlRoom.OperatorCamera, 0, controlRoom.VenueInView, controlRoom.windowCrowdLod);
             crowdRenderer.Render(paused ? 0f : Mathf.Max(simDt, phase == Phase.Results ? Time.deltaTime : 0f));
             if (InControlRoom) UpdateControlRoomFeeds();
         }
