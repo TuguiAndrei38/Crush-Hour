@@ -648,7 +648,8 @@ namespace CrushHour
                     }
                     else if (!down && !attack)
                     {
-                        bool running = sim.evacuating[i] && (speed > 2f || (sim.panic[i] > 0.7f && speed > 0.5f));
+                        bool running = (sim.evacuating[i] && (speed > 2f || (sim.panic[i] > 0.7f && speed > 0.5f)))
+                                       || (sim.moshRadius[i] > 0f && speed > 1.2f) || (sim.hurry[i] > 0f && speed > 1.6f); // mosh pit, rushes
                         if (speed > 0.2f)
                         {
                             clip = running ? PersonModel.Clip.Run : PersonModel.Clip.Walk;

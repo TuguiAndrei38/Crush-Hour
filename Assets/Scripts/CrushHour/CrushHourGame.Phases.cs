@@ -63,7 +63,7 @@ namespace CrushHour
         int injuredAtPhaseStart;
 
         // venue lighting / effects (under the world, so NewGame clears them)
-        Light sun;
+        // the sun itself is CrushHourGame.Sky's `sun` (moonlight on a night show)
         Color sunColor0;
         float sunIntensity0 = -1f, ambientIntensity0;
         Color ambientLight0;
@@ -122,6 +122,7 @@ namespace CrushHour
             strobes.Clear();
             rainUntil = -1f;
             RestoreLighting();
+            sunIntensity0 = -1f; // capture again next round: day or night (Sky.ApplyTimeOfDay) may differ
             if (crowdRenderer != null) crowdRenderer.beatTime = -1f;
             if (controlRoom != null)
             {
@@ -717,7 +718,8 @@ namespace CrushHour
             {
                 if (sim.state[i] != AgentState.Active) continue;
                 sim.anchor[i] = homeAnchor[i];
-                sim.hurry[i] = 0f;
+                sim.hurry[i] = 30f;   // walk back (the ambient strolls only wander round the anchor once there)
+                sim.surge[i] = 0f;
             }
             m.people.Clear();
         }
@@ -1009,6 +1011,13 @@ namespace CrushHour
                 RoundGenerator.Encore => (new Color(0.55f, 0.45f, 1f), 0.28f, 0.6f, new Color(0.8f, 0.5f, 1f)),
                 _ => (new Color(0.65f, 0.7f, 1f), 0.35f, 0.65f, new Color(0.85f, 0.88f, 1f)),
             };
+            if (IsNight)
+            {
+                // A night show is already dark (moonlight + floodlights): only a light tint, keep it readable.
+                color = Color.Lerp(Color.white, color, 0.35f);
+                sunK = Mathf.Max(sunK, 0.85f);
+                ambientK = 1f;
+            }
             if (rain != null && rain.isEmitting) { sunK *= 0.65f; ambientK *= 0.85f; }
             lightBlend = Mathf.MoveTowards(lightBlend, 1f, Time.unscaledDeltaTime / 4f);
             float k = lightBlend * Time.unscaledDeltaTime * 3f;

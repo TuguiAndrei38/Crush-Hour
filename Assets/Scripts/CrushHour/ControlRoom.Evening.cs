@@ -83,8 +83,9 @@ namespace CrushHour
         /// <summary>Every frame (LateUpdate): monitor flashes and the lamp colour.</summary>
         void UpdateEveningFx()
         {
-            float now = Time.unscaledTime, flash = FlashAmount(now);
-            if (flash > 0f || flashShown)
+            float now = Time.unscaledTime, flash = PowerOut ? 0f : FlashAmount(now); // dead screens don't flash
+            if (PowerOut) flashShown = false;
+            else if (flash > 0f || flashShown)
             {
                 var emission = Color.white * (1f + flash * 8f);
                 foreach (var feed in feeds)
