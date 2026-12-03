@@ -81,7 +81,7 @@ namespace CrushHour
             minimapCamera.transform.SetPositionAndRotation(new Vector3(FestivalVenue.Width * 0.5f, 120f, FestivalVenue.Height * 0.5f), Quaternion.Euler(90f, 0f, 0f));
             minimapCamera.nearClipPlane = 1f;
             minimapCamera.farClipPlane = 200f;
-            minimapCamera.cullingMask = ~((1 << RoomLayer) | (1 << CaptionLayer) | (1 << CrowdDetailLayer) | (1 << TaskMarkerLayer));
+            minimapCamera.cullingMask = ~((1 << RoomLayer) | (1 << CaptionLayer) | (1 << CrowdDetailLayer) | (1 << TaskMarkerLayer) | (1 << CrushHourGame.LandscapeLayer));
             minimapCamera.allowHDR = false;
             minimapCamera.allowMSAA = false;
             minimapCamera.targetTexture = minimapTexture;
@@ -150,6 +150,7 @@ namespace CrushHour
         /// <summary>Puts a zone on the wall. Manual picks (desk monitor click, keys, board buttons) turn AUTO off.</summary>
         public void SelectWall(int region, bool manual, bool announce = true)
         {
+            if (manual && (PowerOut || OnFoot)) return;
             if (region < 0 || region >= feeds.Count || wallCamera == null) return;
             if (manual) WallAuto = false;
             WallRegion = region;
@@ -169,6 +170,7 @@ namespace CrushHour
         /// <summary>Back to AUTO: the wall follows the latest incident again.</summary>
         public void SetWallAuto()
         {
+            if (PowerOut || OnFoot) return;
             if (feeds.Count == 0 || wallTitle == null) return;
             WallAuto = true;
             switchTime = Time.unscaledTime;
@@ -194,6 +196,7 @@ namespace CrushHour
         /// <summary>Renders the wall when due (true = it used a render this frame) and animates its switch effect.</summary>
         bool UpdateWallAndMinimap(float clock)
         {
+            if (PowerOut) return false;
             float now = Time.unscaledTime;
             bool rendered = false;
             if (wallCamera != null)

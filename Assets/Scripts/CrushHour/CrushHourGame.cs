@@ -15,7 +15,7 @@ namespace CrushHour
     public partial class CrushHourGame : MonoBehaviour
     {
         /// <summary>Menu (start menu, CrushHourGame.Menu.cs) → Planning → Live → Results.</summary>
-        enum Phase { Menu, Planning, Live, Results }
+        enum Phase { Menu, Arrivals, Planning, Live, Results }
         enum Tool { Command, Barrier }
         enum Role { Patrolman, Megaphone }
         enum Severity { Info, Good, Warning, Danger }
@@ -200,6 +200,7 @@ namespace CrushHour
         TopDownCamera cameraRig;
         /// <summary>The first-person control room (scene CrushHourControlRoom), or null in the top-down scenes.</summary>
         ControlRoom controlRoom;
+        TurningPointReplay turningPoint;
         bool InControlRoom => controlRoom != null;
         /// <summary>Scene the start menu's PLAY loads for every map.</summary>
         public const string ControlRoomScene = "CrushHourControlRoom";
@@ -228,8 +229,6 @@ namespace CrushHour
         readonly Dictionary<TowerCollapseIncident, float> towerFallTime = new();
         /// <summary>The gas layer is drawn on the ground once someone has noticed the gas.</summary>
         bool gasVisible;
-        /// <summary>Units that have already reported smelling gas.</summary>
-        readonly HashSet<Unit> smeltGas = new();
         readonly List<Unit> units = new();
         readonly List<Puff> smoke = new();
         float smokeBudget, lastSpotFireLog;
@@ -264,6 +263,7 @@ namespace CrushHour
                 cameraRig = new GameObject("Overview Rig (unused in the control room)").AddComponent<TopDownCamera>();
                 cameraRig.transform.SetParent(transform, false);
                 controlRoom.Build(cam);
+                BindControlRoomPower();
                 controlRoom.onSwitch = BoardSwitch;
                 controlRoom.onStart = StartShow;
             }
@@ -294,13 +294,16 @@ namespace CrushHour
             LoadMenuPreferences();
             LoadPersonModels();
             if (skipMenuOnce) menuLaunchedGame = launchedFromMenu;
-            NewGame();
-            if (skipMenuOnce) skipMenuOnce = false; // PLAY in the start menu loaded this scene: go straight to Planning
+            NewGame(playArrivals: skipMenuOnce);
+            if (skipMenuOnce) skipMenuOnce = false;
             else OpenMenu();
         }
 
         void OnDestroy()
         {
+            if (replayHeatTexture != null) Destroy(replayHeatTexture);
+            EndArrivalCamera();
+            if (controlRoom != null) controlRoom.PowerRestored -= OnControlRoomPowerRestored;
             crowdRenderer?.Dispose();
             DisposeMenuAssets();
         }
@@ -329,8 +332,11 @@ namespace CrushHour
 
         // ================================================================ Setup
 
-        void NewGame()
+        void NewGame(bool playArrivals = true)
         {
+            EndArrivalCamera();
+            arrivalHandoffFade = 0f;
+            welcomeScrollPosition = resultsScrollPosition = Vector2.zero;
             if (world != null) Destroy(world.gameObject);
             if (groundTexture != null) Destroy(groundTexture);
             if (groundMaterial != null) Destroy(groundMaterial);
@@ -345,7 +351,11 @@ namespace CrushHour
             towerViews.Clear();
             towerPivots.Clear();
             towerFallTime.Clear();
-            smeltGas.Clear();
+            festivalLandmarkHeights.Clear();
+            fieldReports.Clear();
+            earlyOrderRegions.Clear();
+            selectedReport = null;
+            gasReportScan = warningPuffTimer = 0f;
             gasVisible = false;
             units.Clear();
             smoke.Clear();
@@ -359,6 +369,7 @@ namespace CrushHour
             seed = Environment.TickCount & int.MaxValue;
             rng = new System.Random(seed);
             venue = new FestivalVenue(selectedMap);
+            EnsureMenuPreviews(venue); // The replay uses this clean floor plan, before any incident changes the venue.
             difficultySettings = DifficultySettings.For(difficulty);
             crowd.agentCount = !menuLaunchedGame && crowdSizeOverride > 0 ? Mathf.Max(100, crowdSizeOverride) : difficultySettings.playerCount;
             crowd.drunkFraction = difficultySettings.drunkFraction;
@@ -369,7 +380,7 @@ namespace CrushHour
             if (InControlRoom && controlRoom.simpleCrowdOnMonitors)
                 crowdRenderer.SetDualDetail(ControlRoom.CrowdDetailLayer, ControlRoom.CrowdSimpleLayer);
 
-            phase = Phase.Planning;
+            phase = playArrivals ? Phase.Arrivals : Phase.Planning;
             cameraRig.controlsEnabled = true;
             tool = Tool.Command;
             paused = incidentStarted = dragging = false;
@@ -377,6 +388,7 @@ namespace CrushHour
             barriersUsed = lastInjured = lastSmokeInjured = lastAttacks = gatesOpened = 0;
             simAccumulator = evacuationTime = warningTimer = 0f;
             evacuationProgress.Reset(0f);
+            turningPoint = new TurningPointReplay(venue);
             exitSnapshots.Clear();
             exitSampleTimer = 0f;
             warnedIncidents.Clear();
@@ -389,17 +401,21 @@ namespace CrushHour
 
             BuildVenueViews();
             SpawnUnits();
+            BuildLandscape(); // the world around the venue (kept until the map changes)
+            ApplyTimeOfDay(); // day or night for this level (sky, sun/moon, ambient, fog, floodlights)
             regionOrderCooldown = new float[venue.regions.Count];
             cameraRig.Focus(new Vector3(W * 0.5f, 0f, H * 0.45f), 85f);
             if (InControlRoom)
             {
+                ResetControlRoomPower();
                 controlRoom.SetupCctv(venue);
                 SetupMinimapMarkers();
                 SetupEvening(); // late arrivals queue at the entrances
             }
 
-            Log($"{sim.count} people are at {MapTitle}.");
+            Log($"{sim.count} people are at {MapTitle}. {(IsNight ? "It's a night show: the floodlights are on." : "It's a day show.")}");
             Log("Get ready: place your team and barriers, then start the show.");
+            if (playArrivals) BeginArrivalSequence();
         }
 
         void BuildVenueViews()
@@ -437,11 +453,15 @@ namespace CrushHour
             {
                 if (l.solid)
                 {
-                    var block = CreateBlock(l.name, l.rect, l.height, l.color, 0.15f);
+                    var block = TryBuildFestivalLandmark(l, out var festivalView)
+                        ? festivalView : CreateBlock(l.name, l.rect, l.height, l.color, 0.15f);
                     int tower = venue.lightTowers.IndexOf(l);
                     if (tower >= 0) towerViews[tower] = block.transform;
                 }
-                var p = new Vector3(l.rect.center.x, l.height + 0.5f, l.rect.center.y);
+                float labelHeight = l.height + 0.5f;
+                if (selectedMap == VenueMap.SummerFestival && festivalLandmarkHeights.TryGetValue(l, out float visualHeight))
+                    labelHeight = visualHeight + 0.5f;
+                var p = new Vector3(l.rect.center.x, labelHeight, l.rect.center.y);
                 labelPositions[l.name] = labelPositions.TryGetValue(l.name, out var acc) ? (acc.sum + p, acc.n + 1) : (p, 1);
             }
             foreach (var kv in labelPositions) labels.Add((kv.Key.ToUpperInvariant(), kv.Value.sum / kv.Value.n));
@@ -624,7 +644,13 @@ namespace CrushHour
                 foreach (var action in actions) action();
             }
 
-            HandleKeyboard();
+            if (phase != Phase.Arrivals) HandleKeyboard();
+            if (phase == Phase.Arrivals)
+            {
+                UpdateArrivalSequence();
+                return;
+            }
+            arrivalHandoffFade = Mathf.Max(0f, arrivalHandoffFade - Time.unscaledDeltaTime / ArrivalFadeSeconds);
             HandleMouse();
 
             float simDt = 0f;
@@ -643,11 +669,18 @@ namespace CrushHour
             }
 
             UpdateViews();
+            if (phase == Phase.Results) AdvanceDebriefPlayback(Time.unscaledDeltaTime);
+            UpdateFloodlights();
             UpdateSmoke(paused ? 0f : phase == Phase.Results ? Time.deltaTime : Time.deltaTime * Speeds[speedIndex]);
             crowdRenderer.ShowMarkers = stateMarkers;
             if (InControlRoom) crowdRenderer.SetViewCamera(controlRoom.OperatorCamera, 0, controlRoom.VenueInView, controlRoom.windowCrowdLod);
             crowdRenderer.Render(paused ? 0f : Mathf.Max(simDt, phase == Phase.Results ? Time.deltaTime : 0f));
-            if (InControlRoom) UpdateControlRoomFeeds();
+            if (InControlRoom)
+            {
+                controlRoom.lookEnabled = !paused && (phase == Phase.Live || (phase == Phase.Planning && welcomeDismissed));
+                UpdateControlRoomPower();
+                UpdateControlRoomFeeds();
+            }
         }
 
         void Simulate(float dt)
@@ -668,12 +701,14 @@ namespace CrushHour
                 foreach (var incident in startedIncidents) OnIncidentStarted(incident);
                 foreach (var incident in schedule.incidents)
                     if (incident is TowerCollapseIncident tower && tower.Collapsed && !tower.collapseShown) OnTowerCollapsed(tower);
-                CheckGas();
+                CheckGas(dt);
                 CheckWarningSigns();
                 if (fireChanged) OnFireChanged();
             }
 
             venue.UpdateDoorFields(3);
+            if (phase == Phase.Live) UpdateInvestigations(dt);
+            if (incidentStarted && evacuationTime == 0f) turningPoint.Record(0f, sim);
             MoveUnits(dt);
             UpdateEscorts(dt);
             UpdateCameraTasks(dt);
@@ -682,12 +717,12 @@ namespace CrushHour
             sim.Step(dt, venue, incidentStarted);
             sim.ApplyStewards(patrolPositions, dt, incidentStarted, crowd.patrolRadius);
             UpdateThroughput(dt);
-            if (!incidentStarted) return;
-
-            UpdateMegaphones(dt);
             for (int r = 0; r < regionOrderCooldown.Length; r++) regionOrderCooldown[r] = Mathf.Max(0f, regionOrderCooldown[r] - dt);
+            if (!incidentStarted) return;
+            UpdateMegaphones(dt);
             bool wasPlaying = !sim.ShowStopped;
             evacuationTime += dt;
+            turningPoint.Record(evacuationTime, sim);
             CheckWarnings(dt);
             if (wasPlaying && sim.ShowStopped)
                 Log("The band has stopped playing. Everyone is starting to realise something is wrong.", Severity.Warning);
@@ -710,10 +745,14 @@ namespace CrushHour
                 if (incident.Started || incident.WarningText == null || warnedIncidents.Contains(incident)) continue;
                 if (incident.TimeToStart > Incident.WarningLead) continue;
                 warnedIncidents.Add(incident);
-                Log(incident.WarningText, Severity.Warning);
-                ShowBanner(incident is FireIncident ? "SMOKE SEEN" : "SOMETHING'S WRONG", incident.WarningText, Severity.Warning);
-                if (InControlRoom) controlRoom.SignalWarning(RegionOf(incident), incident.WarningText);
-                if (incident.WarningCell(venue) is Vector2Int cell) warningMarkers.Add((incident, cell));
+                if (incident.WarningCell(venue) is Vector2Int cell)
+                {
+                    warningMarkers.Add((incident, cell));
+                    OpenReport(incident, cell, incident is FireIncident
+                        ? $"Someone saw smoke near {incident.SiteName}. Can you check?"
+                        : $"Crew heard creaking near {incident.SiteName}. Please check the rigging.");
+                    if (incident is TowerCollapseIncident tower) HingeTower(tower);
+                }
             }
             warningMarkers.RemoveAll(m => m.incident.Started);
         }
@@ -743,7 +782,7 @@ namespace CrushHour
             difficulty = d;
             PlayerPrefs.SetInt(DifficultyPref, (int)d);
             PlayerPrefs.Save();
-            deferred.Add(NewGame);
+            deferred.Add(() => NewGame(playArrivals: false));
         }
 
         string DifficultyLabel => $"{difficultySettings.Name} (score \u00d7{difficultySettings.scoreMultiplier:0.#})";
@@ -783,34 +822,6 @@ namespace CrushHour
         }
 
         // ---------------------------------------------------------------- Gas leak
-
-        /// <summary>
-        /// Every step while Live: a gas leak nobody knows about is given away by the first cough or by a patrolman or
-        /// police officer getting gas in their ring ("Food Court patrol smells gas!"; each unit reports once).
-        /// </summary>
-        void CheckGas()
-        {
-            if (!venue.HasGas) return;
-            // The leak to report: the first one nobody has noticed yet, otherwise any that's still leaking gas.
-            GasLeakIncident leak = null;
-            foreach (var incident in schedule.incidents)
-                if (incident is GasLeakIncident g && g.Started && !g.Ignited && (leak == null || (leak.Detected && !g.Detected))) leak = g;
-            if (leak == null) return;
-
-            foreach (var u in units)
-            {
-                if (smeltGas.Contains(u) || !GasLeakIncident.Smells(venue, u.position, RoleRadius(u.role))) continue;
-                smeltGas.Add(u);
-                string who = u.homeRegion >= 0 ? $"{venue.regions[u.homeRegion].Label} patrol" : u.Name;
-                Log($"{who} smells gas!", Severity.Danger);
-                DetectGas(leak, $"the {who}");
-            }
-            if (!leak.Detected && sim.CoughingCount > 0)
-            {
-                Log($"People are coughing near {leak.SiteName}. There's gas in the air!", Severity.Danger);
-                DetectGas(leak, "coughing people");
-            }
-        }
 
         /// <summary>The leak has been noticed: show the gas, raise the alarm (if nothing else has), banner and camera.</summary>
         void DetectGas(GasLeakIncident leak, string by)
@@ -853,9 +864,11 @@ namespace CrushHour
         {
             foreach (var incident in schedule.incidents)
             {
-                if (incident is not TowerCollapseIncident t || !t.Started || !towerPivots.TryGetValue(t.towerIndex, out var pivot)) continue;
+                if (incident is not TowerCollapseIncident t || !towerPivots.TryGetValue(t.towerIndex, out var pivot)) continue;
                 float angle;
-                if (!t.Collapsed)
+                if (!t.Started)
+                    angle = 2f + 1.5f * Mathf.Sin(t.TimeToStart * 4f);
+                else if (!t.Collapsed)
                     angle = Mathf.Sin(t.Age * 7f) * (1.5f + 6f * t.SwayProgress) + 4f * t.SwayProgress; // leaning further each swing
                 else
                 {
@@ -940,13 +953,23 @@ namespace CrushHour
         void UpdateSmoke(float dt)
         {
             if (dt <= 0f) return;
+            if (phase == Phase.Live && warningMarkers.Count > 0)
+            {
+                warningPuffTimer -= dt;
+                if (warningPuffTimer <= 0f)
+                {
+                    warningPuffTimer = 0.6f;
+                    foreach (var (incident, cell) in warningMarkers)
+                        if (incident is FireIncident) SpawnPuff(FestivalVenue.Index(cell.x, cell.y));
+                }
+            }
             if (venue.fireCells.Count > 0)
             {
                 smokeBudget += dt * Mathf.Min(45f, 3f + venue.fireCells.Count * 0.25f);
                 while (smokeBudget >= 1f)
                 {
                     smokeBudget -= 1f;
-                    SpawnPuff();
+                    SpawnPuff(venue.fireCells[UnityEngine.Random.Range(0, venue.fireCells.Count)]);
                 }
             }
             foreach (var puff in smoke)
@@ -965,7 +988,7 @@ namespace CrushHour
             }
         }
 
-        void SpawnPuff()
+        void SpawnPuff(int cell)
         {
             Puff puff = null;
             foreach (var p in smoke)
@@ -987,7 +1010,6 @@ namespace CrushHour
                 puff = new Puff { transform = go.transform };
                 smoke.Add(puff);
             }
-            int cell = venue.fireCells[UnityEngine.Random.Range(0, venue.fireCells.Count)];
             var c = FestivalVenue.CellCenter(cell);
             puff.transform.localPosition = new Vector3(c.x + UnityEngine.Random.Range(-0.4f, 0.4f), venue.blockHeight[cell] + 1.6f, c.y + UnityEngine.Random.Range(-0.4f, 0.4f));
             puff.velocity = Wind + new Vector3(UnityEngine.Random.Range(-0.3f, 0.3f), UnityEngine.Random.Range(1.2f, 2.2f), UnityEngine.Random.Range(-0.3f, 0.3f));
@@ -1135,6 +1157,11 @@ namespace CrushHour
 
             if (block.reason == BlockDoorIncident.Reasons[0])
             {
+                if (TryBuildFestivalTruckBlocker(root, length))
+                {
+                    blockerViews[door] = root.gameObject;
+                    return;
+                }
                 // Delivery truck, just outside, across the whole door.
                 var body = new Color(0.92f, 0.92f, 0.88f);
                 var cab = new Color(0.85f, 0.2f, 0.15f);
@@ -1415,6 +1442,9 @@ namespace CrushHour
         void EndGame()
         {
             phase = Phase.Results;
+            turningPoint.Finish(evacuationTime, sim);
+            StartDebriefPlayback();
+            FinishControlRoomPower();
             CancelDrag();
             finalSafe = sim.SafeCount;
             finalInjured = sim.InjuredCount;
@@ -1505,16 +1535,18 @@ namespace CrushHour
             _ => new Vector2(u.facing.y, -u.facing.x),
         };
 
+        bool ZoneAlerted(int region) => incidentStarted || earlyOrderRegions.Contains(region);
+
         bool CanOrderZone(Unit u) =>
-            phase == Phase.Live && incidentStarted && u.homeRegion >= 0 && regionOrderCooldown[u.homeRegion] <= 0f;
+            phase == Phase.Live && u.homeRegion >= 0 && ZoneAlerted(u.homeRegion) && regionOrderCooldown[u.homeRegion] <= 0f;
 
         /// <summary>The patrol orders everyone in its zone out through the open door that best matches <paramref name="side"/>.</summary>
         void OrderZone(Unit u, OrderSide side)
         {
             if (u.homeRegion < 0) return;
-            if (!incidentStarted)
+            if (!ZoneAlerted(u.homeRegion))
             {
-                Log("Zone orders become available once the fire starts.");
+                Log("Confirm the report in this zone to authorize an early evacuation.");
                 return;
             }
             if (!CanOrderZone(u)) return; // still on cooldown
@@ -1702,7 +1734,7 @@ namespace CrushHour
             // Control room: look around (cursor locked) unless a menu or card needs the mouse.
             if (InControlRoom)
             {
-                controlRoom.lookEnabled = phase == Phase.Live || (phase == Phase.Planning && welcomeDismissed);
+                controlRoom.lookEnabled = !paused && (phase == Phase.Live || (phase == Phase.Planning && welcomeDismissed));
                 UpdateRadio();                   // hold V: the radio wheels (they take the mouse while open)
                 // (the room reads its pointer in its LateUpdate; we use the results here)
             }
@@ -1719,7 +1751,8 @@ namespace CrushHour
             }
             if (keyboard.rKey.wasPressedThisFrame && !(InControlRoom && controlRoom.Focused))   // in focus, R resets the camera (PTZ)
             {
-                NewGame();
+                if (phase == Phase.Results) RetryCurrentLevel();
+                else NewGame();
                 return;
             }
             if (keyboard.hKey.wasPressedThisFrame) heatmap = !heatmap;
@@ -1733,6 +1766,7 @@ namespace CrushHour
             if (keyboard.gKey.wasPressedThisFrame) showRegions = !showRegions;
             if (phase == Phase.Results) return;
             if (keyboard.spaceKey.wasPressedThisFrame) paused = !paused;
+            HandleReportKeys(keyboard);
             if (keyboard.tabKey.wasPressedThisFrame) speedIndex = (speedIndex + 1) % Speeds.Length;
             if (digitsForTools && keyboard.digit1Key.wasPressedThisFrame) SetTool(Tool.Command);
             if (digitsForTools && keyboard.digit2Key.wasPressedThisFrame) SetTool(Tool.Barrier);
@@ -1771,7 +1805,7 @@ namespace CrushHour
                 // Through the screens: the crosshair (free look) or the cursor (focus). Left click = click,
                 // Shift + left click = the old right click (remove a barrier, turn a patrol); right mouse is zoom / leave focus.
                 screen = controlRoom.PointerScreen;
-                overGui = false;
+                overGui = controlRoom.Focused && IsOverGui(screen);
                 bool shift = Keyboard.current != null && Keyboard.current.shiftKey.isPressed;
                 bool click = controlRoom.LeftClick && !controlRoom.ClickTakenByRoom;
                 leftPressed = click && !shift;
@@ -1922,7 +1956,7 @@ namespace CrushHour
                 groundPixels[i] = venue.cells[i] switch
                 {
                     CellType.Outside => Asphalt,
-                    CellType.Open => Color.Lerp(heatmap ? PressureColor(sim.pressure[i]) : MapFloorColor(i), SmokeShade, venue.smoke[i] * 0.6f),
+                    CellType.Open => Color.Lerp(heatmap && phase != Phase.Arrivals ? PressureColor(sim.pressure[i]) : MapFloorColor(i), SmokeShade, venue.smoke[i] * 0.6f),
                     CellType.Fire => Scorched,
                     _ => Blocked,
                 };
@@ -1931,10 +1965,10 @@ namespace CrushHour
             {
                 // Yellow-green haze where the gas is.
                 for (int i = 0; i < groundPixels.Length; i++)
-                    if (venue.gas[i] > GasLeakIncident.DetectLevel && venue.cells[i] != CellType.Outside)
+                    if (venue.cells[i] != CellType.Outside && KnownGasAt(i))
                         groundPixels[i] = Color.Lerp(groundPixels[i], GasColor, Mathf.Min(0.75f, 0.2f + venue.gas[i] * 0.6f));
             }
-            if (showRegions) DrawRegionOutlines();
+            if (showRegions && phase != Phase.Arrivals) DrawRegionOutlines();
             groundTexture.SetPixels32(groundPixels);
             groundTexture.Apply(false);
         }
@@ -2054,6 +2088,11 @@ namespace CrushHour
                 DrawMenu();
                 return;
             }
+            if (phase == Phase.Arrivals)
+            {
+                DrawArrivalSequence();
+                return;
+            }
             if (Event.current.type == EventType.Layout) orderPanelUnit = SelectedPatrol() != null ? selectedUnit : -1;
             if (Event.current.type == EventType.Repaint && !paused) feedClock += Time.unscaledDeltaTime * (phase == Phase.Live ? Speeds[speedIndex] : 1f);
 
@@ -2063,10 +2102,12 @@ namespace CrushHour
                 // the top strip only on U. Banner, hover, radio and the briefing/debrief cards draw over the room.
                 if (controlRoomTopBar) DrawTopBar();
                 DrawBanner();
+                DrawFieldReports();
                 DrawHoverInfo();   // next to the crosshair / cursor when it's on a screen
                 DrawRadio();
                 if (phase == Phase.Planning && !welcomeDismissed) DrawWelcome();
                 if (phase == Phase.Results) DrawResults();
+                DrawArrivalFade(arrivalHandoffFade);
                 return;
             }
             DrawWorldLabels();
@@ -2082,9 +2123,11 @@ namespace CrushHour
             DrawViewToggles();
             if (!hudHidden) DrawLegend();
             DrawBanner();
+            DrawFieldReports();
             DrawHoverInfo();
             if (phase == Phase.Planning && !welcomeDismissed) DrawWelcome();
             if (phase == Phase.Results) DrawResults();
+            DrawArrivalFade(arrivalHandoffFade);
         }
 
         // ---------------------------------------------------------------- Textures
@@ -2295,7 +2338,7 @@ namespace CrushHour
             mutedStyle = Txt(fontBody, 13, InkSoft, wrap: true);
             smallStyle = Txt(fontBody, 12, InkFaint, clip: true);
             stepTitleStyle = Txt(fontHeavy, 18, Ink);
-            resultValueStyle = Txt(fontBold, 17, Ink, TextAnchor.UpperRight);
+            resultValueStyle = Txt(fontBold, 17, Ink, TextAnchor.UpperRight, wrap: true);
             starsCaptionStyle = Txt(fontBold, 14, InkSoft, TextAnchor.UpperCenter);
             headerStyle = Txt(fontBold, 14, InkSoft);
             titleStyle = Txt(fontHeavy, 30, Ink);
@@ -2824,7 +2867,7 @@ namespace CrushHour
             Tab(rect.x, rect.y, $"{region.Code} — EVACUATE {region.name.ToUpperInvariant()}", Yellow, Ink, Ink);
             Label(new Rect(rect.x, rect.y, rect.width - 12, 24), $"{sim.CountInRegion(u.homeRegion, venue)} PEOPLE", headerRightStyle, Ink);
             float cooldown = regionOrderCooldown.Length > u.homeRegion ? regionOrderCooldown[u.homeRegion] : 0f;
-            string status = !incidentStarted ? "Orders unlock once a disaster starts."
+            string status = !ZoneAlerted(u.homeRegion) ? "Confirm this zone's warning to give an early order."
                 : cooldown > 0f ? $"Order given. Next one in {Mathf.CeilToInt(cooldown)} s."
                 : "Send the whole zone out: arrow keys or the buttons. Right-click the map to turn the patrol.";
             Label(new Rect(rect.x + 12, rect.y + 28, rect.width - 24, 18), status, smallStyle, InkSoft);
@@ -3079,7 +3122,7 @@ namespace CrushHour
             if (mouse == null || phase == Phase.Results || phase == Phase.Menu) return;
             if (InControlRoom && (!controlRoom.PointerActive || radioBusy)) return;
             Vector2 screen = InControlRoom ? controlRoom.PointerScreen : mouse.position.ReadValue();
-            if ((!InControlRoom && IsOverGui(screen)) || !TryGetCellUnderMouse(screen, out int cell, out Vector2 ground)) return;
+            if (((!InControlRoom || controlRoom.Focused) && IsOverGui(screen)) || !TryGetCellUnderMouse(screen, out int cell, out Vector2 ground)) return;
 
             string text;
             int hovered = NearestUnit(ground, 1.5f);
@@ -3114,7 +3157,7 @@ namespace CrushHour
                     CellType.Open => $"{sim.density[cell]:0.0} people per m²   pressure {sim.pressure[cell]:0.0}" +
                                      (sim.pressure[cell] > crowd.crushThreshold * 0.8f ? $"  <color=#{Hex(Red)}><b>CRUSH RISK</b></color>" : "") +
                                      (venue.smoke[cell] > 0.1f ? $"\nSmoke {venue.smoke[cell] * 100f:0}%" + (venue.smoke[cell] > crowd.smokeHarmLevel ? $" <color=#{Hex(Red)}><b>TOXIC</b></color>" : "") : "") +
-                                     (gasVisible && venue.gas[cell] > GasLeakIncident.DetectLevel ? $"\nGas {venue.gas[cell] * 100f:0}%" + (venue.gas[cell] > crowd.gasHarmLevel ? $" <color=#{Hex(Red)}><b>POISONOUS</b></color>" : "") : ""),
+                                     (KnownGasAt(cell) ? $"\nGas {venue.gas[cell] * 100f:0}%" + (venue.gas[cell] > crowd.gasHarmLevel ? $" <color=#{Hex(Red)}><b>POISONOUS</b></color>" : "") : ""),
                     CellType.Fire => "Fire",
                     CellType.Barrier => "Barrier (right-click with the Barrier tool to remove)",
                     CellType.Outside => "Outside: safe",
@@ -3137,11 +3180,30 @@ namespace CrushHour
 
         // ---------------------------------------------------------------- Briefing and results cards
 
+        Vector2 welcomeScrollPosition, resultsScrollPosition;
+
+        Rect BriefingCardRect(float preferredWidth, float preferredHeight)
+        {
+            float width = Mathf.Min(preferredWidth, vw - 32f);
+            float top = TopBarHeight + 16f;
+            float height = Mathf.Min(preferredHeight, vh - top - 16f);
+            return new Rect((vw - width) * 0.5f, top + (vh - top - 16f - height) * 0.5f, width, height);
+        }
+
+        void RetryCurrentLevel()
+        {
+            speedIndex = 0;
+            NewGame(); // Keep the selected map and difficulty; rebuild the round in Planning.
+        }
+
         void DrawWelcome()
         {
-            var rect = Panel(new Rect(vw * 0.5f - 300, vh * 0.5f - 250, 600, 500));
+            var rect = Panel(BriefingCardRect(640f, 700f));
             Tab(rect.x, rect.y, "00 — BRIEFING", Yellow, Ink, Ink);
-            GUILayout.BeginArea(new Rect(rect.x + 28, rect.y + 38, rect.width - 56, rect.height - 56));
+            var footer = new Rect(rect.x + 28, rect.yMax - 74f, rect.width - 56, 46f);
+            var body = new Rect(rect.x + 28, rect.y + 38, rect.width - 56, footer.y - rect.y - 54f);
+            GUILayout.BeginArea(body);
+            welcomeScrollPosition = GUILayout.BeginScrollView(welcomeScrollPosition, false, false);
             GUILayout.Label("WELCOME, SAFETY COMMANDER", titleStyle);
             GUILayout.Space(2);
             GUILayout.Label($"{sim.count} people are at {MapTitle}. Soon something will go wrong: a fire, a falling light tower, a gas leak, a blocked exit... " +
@@ -3150,15 +3212,19 @@ namespace CrushHour
             GUILayout.Label($"Difficulty: <b>{DifficultyLabel}</b>. Esc (with nobody selected) goes back to the menu.", mutedStyle);
             GUILayout.Space(10);
             WelcomeStep("1", "PLAN", $"You have {units.FindAll(x => x.role == Role.Patrolman).Count} patrols for {venue.regions.Count} zones, plus {megaphoneOfficers} megaphone police. They start at the busiest zones: move them by clicking them, then the map. A patrol looks after the zone it stands in. Draw barriers to steer the crowd.");
-            WelcomeStep("2", "REACT", $"Watch for warning signs (smoke, a creaking tower). You have {difficultySettings.gateCrews} gate crews, so only {difficultySettings.gateCrews} emergency gates can be open at once: pick them, and watch the people per minute at each exit. Select a patrol and press an arrow key to send its zone out that way.");
+            WelcomeStep("2", "REACT", $"Field reports carry the first signs of trouble. Press J to inspect the area or K to send an officer. You have {difficultySettings.gateCrews} gate crews. Watch the people per minute at each exit, then select a patrol and press an arrow key to direct its zone.");
             WelcomeStep("3", "KEEP THEM CALM", "Panicked crowds push and crush, and too much panic causes panic attacks. Put patrols where queues form: they line people up with room to breathe.");
-            GUILayout.FlexibleSpace();
-            GUILayout.BeginHorizontal();
-            GUILayout.Label("Camera: WASD, scroll to zoom, Q/E to rotate. U hides the HUD.", smallStyle);
-            GUILayout.FlexibleSpace();
-            if (GUILayout.Button("LET'S GO", goodButtonStyle, GUILayout.Width(170), GUILayout.Height(46))) deferred.Add(() => welcomeDismissed = true);
-            GUILayout.EndHorizontal();
+            if (InControlRoom && powerOutagesEnabled)
+                WelcomeStep("4", "RESTORE POWER", "During an emergency the breaker may trip. Press C to stand, walk to the rear service door, press E to open it, then hold E at the outside panel to raise the breaker. The radio stays on battery; existing evacuation orders keep running.");
+            GUILayout.EndScrollView();
             GUILayout.EndArea();
+
+            Fill(new Rect(footer.x, footer.y - 12f, footer.width, 1f), MenuRule);
+            GUI.Label(new Rect(footer.x, footer.y + 3f, footer.width - 190f, footer.height),
+                InControlRoom ? "C: stand/sit · WASD: move · E: interact · V: radio · Space: pause" :
+                "Camera: WASD, scroll to zoom, Q/E to rotate. U hides the HUD.", mutedStyle);
+            if (GUI.Button(new Rect(footer.xMax - 170f, footer.y, 170f, footer.height), "LET'S GO", goodButtonStyle))
+                deferred.Add(() => welcomeDismissed = true);
         }
 
         void WelcomeStep(string number, string title, string text)
@@ -3178,10 +3244,12 @@ namespace CrushHour
 
         void DrawResults()
         {
-            float taskRow = EveningOn ? 60f : CameraTasksCounted > 0 ? 30f : 0f;
-            var rect = Panel(new Rect(vw * 0.5f - 260, vh * 0.5f - 256 - taskRow * 0.5f, 520, 512 + taskRow));
+            var rect = Panel(BriefingCardRect(990f, 770f));
             Tab(rect.x, rect.y, "RESULTS — DEBRIEF", Yellow, Ink, Ink);
-            GUILayout.BeginArea(new Rect(rect.x + 28, rect.y + 36, rect.width - 56, rect.height - 54));
+            var footer = new Rect(rect.x + 28, rect.yMax - 126f, rect.width - 56, 98f);
+            var body = new Rect(rect.x + 28, rect.y + 36f, rect.width - 56, footer.y - rect.y - 52f);
+            GUILayout.BeginArea(body);
+            resultsScrollPosition = GUILayout.BeginScrollView(resultsScrollPosition, false, false);
             GUILayout.Label(resultTitle.ToUpperInvariant(), bigTitleStyle);
             GUILayout.Space(4);
 
@@ -3191,6 +3259,14 @@ namespace CrushHour
             GUILayout.Label($"{MapTitle.ToUpperInvariant()}  |  {stars}/3 STARS  |  BEST {MapProgress.GetStars(selectedMap, difficultySettings.difficulty)}/3", starsCaptionStyle);
             GUILayout.Space(8);
 
+            bool sideBySide = body.width >= 780f;
+            if (sideBySide) GUILayout.BeginHorizontal();
+            GUILayout.BeginVertical(sideBySide ? GUILayout.Width(body.width * 0.49f) : GUILayout.ExpandWidth(true));
+            DrawDebriefReplay();
+            GUILayout.EndVertical();
+            GUILayout.Space(sideBySide ? 24f : 12f);
+            GUILayout.BeginVertical(GUILayout.ExpandWidth(true));
+            GUILayout.Label("ROUND TOTALS", headerStyle);
             ResultRow("Safe", $"{finalSafe} / {sim.count}  ({finalSafe * 100f / sim.count:0}%)", ExitGreen);
             ResultRow("Injured", finalInjured == 0 ? "0" : $"{finalInjured}  ({sim.InjuredByCrush} crushed, {sim.InjuredByFire} burnt, {sim.InjuredBySmoke} smoke, {sim.InjuredByGas} gas)", finalInjured > 0 ? Red : Ink);
             if (sim.InjuredByCollapse > 0) ResultRow("Crushed by collapse", sim.InjuredByCollapse.ToString(), Red);
@@ -3208,24 +3284,24 @@ namespace CrushHour
             ResultRow("Score", finalScore.ToString(), Red);
             GUILayout.Space(8);
             GUILayout.Label(resultTip, mutedStyle);
-            GUILayout.FlexibleSpace();
-            if (GUILayout.Button("PLAY AGAIN  [R]", goodButtonStyle, GUILayout.Height(46))) deferred.Add(NewGame);
-            if (GUILayout.Button("MAIN MENU", buttonStyle, GUILayout.Height(34)))
-                deferred.Add(() =>
-                {
-                    NewGame();
-                    OpenMenu();
-                });
+            GUILayout.EndVertical();
+            if (sideBySide) GUILayout.EndHorizontal();
+            GUILayout.EndScrollView();
             GUILayout.EndArea();
+
+            Fill(new Rect(footer.x, footer.y - 12f, footer.width, 1f), MenuRule);
+            if (GUI.Button(new Rect(footer.x, footer.y, footer.width, 46f), "RETRY CURRENT LEVEL  [R]", goodButtonStyle))
+                deferred.Add(RetryCurrentLevel);
+            if (GUI.Button(new Rect(footer.x, footer.y + 56f, footer.width, 42f), "SELECT NEW LEVEL", navyButtonStyle))
+                deferred.Add(SelectNewLevelFromResults);
         }
 
         void ResultRow(string caption, string value, Color color)
         {
             GUILayout.BeginHorizontal();
-            GUILayout.Label(caption, labelStyle, GUILayout.Width(170));
-            GUILayout.FlexibleSpace();
+            GUILayout.Label(caption, labelStyle, GUILayout.Width(154));
             SetTextColor(resultValueStyle, color);
-            GUILayout.Label(value, resultValueStyle);
+            GUILayout.Label(value, resultValueStyle, GUILayout.MinWidth(0), GUILayout.ExpandWidth(true));
             GUILayout.EndHorizontal();
             Fill(GUILayoutUtility.GetRect(10, 1, GUILayout.ExpandWidth(true)), new Color(Ink.r, Ink.g, Ink.b, 0.15f));
         }
