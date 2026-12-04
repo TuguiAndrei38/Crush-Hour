@@ -57,7 +57,7 @@ namespace CrushHour
             wallCamera = new GameObject("Video Wall Camera").AddComponent<Camera>();
             wallCamera.transform.SetParent(cctvRoot, false);
             wallCamera.targetTexture = wallTexture;
-            wallCamera.cullingMask = ~((1 << RoomLayer) | (1 << MinimapLayer) | (1 << CrowdSimpleLayer));
+            wallCamera.cullingMask = ~((1 << RoomLayer) | (1 << MinimapLayer) | (1 << CrowdSimpleLayer) | (1 << TaskMarkerLayer));
             wallCamera.nearClipPlane = 0.5f;
             wallCamera.farClipPlane = 250f;
             wallCamera.allowHDR = false;
@@ -65,8 +65,10 @@ namespace CrushHour
             wallCamera.aspect = wallPixelWidth / (float)wallPixelHeight;
             wallCamera.enabled = false;
             if (!wallShadows) CheapCamera(wallCamera);
+            else LeanRenderer(wallCamera);
             wallCaption = MakeCaption(wallCamera, font, "Caption", TextAnchor.UpperLeft, new Vector2(-0.95f, 0.93f), 0.045f);
             wallTitle = MakeCaption(wallCamera, font, "Switch Title", TextAnchor.MiddleCenter, new Vector2(0f, 0f), 0.09f);
+            SetupWallEvening(font);
             if (wallScreen != null) wallScreenMaterial = ScreenMaterial(wallScreen, "M_VW_Screen", wallTexture, "Video wall screen");
 
             // --- minimap: straight down over the whole venue
@@ -79,7 +81,7 @@ namespace CrushHour
             minimapCamera.transform.SetPositionAndRotation(new Vector3(FestivalVenue.Width * 0.5f, 120f, FestivalVenue.Height * 0.5f), Quaternion.Euler(90f, 0f, 0f));
             minimapCamera.nearClipPlane = 1f;
             minimapCamera.farClipPlane = 200f;
-            minimapCamera.cullingMask = ~((1 << RoomLayer) | (1 << CaptionLayer) | (1 << CrowdDetailLayer) | (1 << CrushHourGame.LandscapeLayer));
+            minimapCamera.cullingMask = ~((1 << RoomLayer) | (1 << CaptionLayer) | (1 << CrowdDetailLayer) | (1 << TaskMarkerLayer) | (1 << CrushHourGame.LandscapeLayer));
             minimapCamera.allowHDR = false;
             minimapCamera.allowMSAA = false;
             minimapCamera.targetTexture = minimapTexture;
@@ -158,9 +160,10 @@ namespace CrushHour
             wallCamera.fieldOfView = source.fieldOfView;
             LayoutCaption(wallCaption, wallCamera, new Vector2(-0.95f, 0.93f), 0.045f);
             LayoutCaption(wallTitle, wallCamera, Vector2.zero, 0.09f);
+            LayoutWallEvening();
             if (announce) switchTime = Time.unscaledTime;
             wallCaptionTick = -1;
-            wallTitle.text = $"CAM {region + 1:00} – {feeds[region].zoneName.ToUpperInvariant()}";
+            wallTitle.text = $"CAM {region + 1:00} – {feeds[region].zoneUpper}";
             nextWallRender = 0f;
         }
 
@@ -171,7 +174,7 @@ namespace CrushHour
             if (feeds.Count == 0 || wallTitle == null) return;
             WallAuto = true;
             switchTime = Time.unscaledTime;
-            wallTitle.text = $"AUTO – CAM {WallRegion + 1:00} {feeds[WallRegion].zoneName.ToUpperInvariant()}";
+            wallTitle.text = $"AUTO – CAM {WallRegion + 1:00} {feeds[WallRegion].zoneUpper}";
         }
 
         /// <summary>The game reports a new (known) incident in this zone: AUTO switches the wall to it.</summary>
@@ -213,11 +216,14 @@ namespace CrushHour
                         string mode = WallAuto ? "<color=#ffb020>AUTO</color>" : "MANUAL";
                         var feed = feeds[WallRegion];
                         string caption = $"CAM {feed.region + 1:00} | {feed.zoneUpper}  {dot} REC {minutes:00}:{seconds:00}   {mode}";
+                        if (feed.Moved) caption += $"\n<color=#ffd040>{feed.PtzText}</color>";
                         if (now < warningUntil && Mathf.Repeat(now, 0.8f) < 0.55f) caption += "\n" + warningText;
                         wallCaption.text = caption;
+                        UpdateWallEveningText();
                     }
                     float age = now - switchTime;
                     wallTitle.color = new Color(1f, 1f, 1f, age < switchTitleTime ? Mathf.Clamp01((switchTitleTime - age) / 0.5f) : 0f);
+                    UpdateWallBanner(now);
                 }
             }
             if (wallScreenMaterial != null)
@@ -225,6 +231,7 @@ namespace CrushHour
                 // Switch effect: a short blank cut, then the picture comes in over-bright and settles.
                 float age = now - switchTime;
                 Color emission = age < 0.08f ? Color.black : Color.white * (1f + 2.5f * Mathf.Clamp01(1f - (age - 0.08f) / 0.35f));
+                emission *= 1f + FlashAmount(now) * 8f;   // fireworks: the picture whites out
                 wallScreenMaterial.SetColor("_EmissionColor", emission);
             }
             return rendered;   // the minimap takes its turn with the desk feeds (UpdateCctv)

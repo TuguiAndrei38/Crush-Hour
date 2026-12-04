@@ -146,6 +146,27 @@ namespace CrushHour
         /// <see cref="SetEscortTarget"/>'s point instead of wandering, and <see cref="EscortOut"/> takes them out at the door.
         /// </summary>
         public readonly int[] escortedBy;
+        /// <summary>
+        /// Camera task (control room): a lost child. Wanders around (wider than a drunk, no zig-zag), follows its escort
+        /// like a drunk person does, and joins the evacuation normally once it is evacuating and not escorted.
+        /// Drawn small with a red shirt.
+        /// </summary>
+        public readonly bool[] child;
+        /// <summary>Camera task (control room): part of a fight. Stands and shoves on the spot (drawn shaking).</summary>
+        public readonly bool[] fighting;
+
+        // ---- Evening phases (control room, driven by the game; all off by default)
+        /// <summary>Seconds left rushing to <see cref="anchor"/> (ticket waves, bar rush, rain, the drop) instead of strolling.</summary>
+        public readonly float[] hurry;
+        /// <summary>0–1: shoving forward while rushing (gives way less, counts a little like panic in the pressure). Fades after the rush.</summary>
+        public readonly float[] surge;
+        /// <summary>Mosh pit: running round <see cref="moshCenter"/> at <see cref="moshRadius"/> (> 0 = in a pit).</summary>
+        public readonly Vector2[] moshCenter;
+        public readonly float[] moshRadius;
+        /// <summary>Crowd surfer: carried over everyone's heads towards <see cref="anchor"/>; nobody bumps into them. Drawn lying up high.</summary>
+        public readonly bool[] surfer;
+        /// <summary>Dancing to the beat (HEADLINER): only how they're drawn.</summary>
+        public readonly bool[] dancing;
         readonly Vector2[] escortPoint;
         readonly float[] escortSpeed;
         /// <summary>Door each person left through (-1 while inside, or injured).</summary>
@@ -246,6 +267,14 @@ namespace CrushHour
             orderedDoor = new int[count];
             drunk = new bool[count];
             escortedBy = new int[count];
+            child = new bool[count];
+            fighting = new bool[count];
+            hurry = new float[count];
+            surge = new float[count];
+            moshCenter = new Vector2[count];
+            moshRadius = new float[count];
+            surfer = new bool[count];
+            dancing = new bool[count];
             escortPoint = new Vector2[count];
             escortSpeed = new float[count];
             Array.Fill(escortedBy, -1);
@@ -322,7 +351,7 @@ namespace CrushHour
                 cellCount[c]++;
                 if (state[i] != AgentState.Active) continue;
                 cellActive[c]++;
-                cellPanic[c] += panic[i];
+                cellPanic[c] += Mathf.Max(panic[i], 0.4f * surge[i]);
             }
             int run = 0;
             for (int c = 0; c < N; c++)
@@ -460,7 +489,7 @@ namespace CrushHour
                         for (int s = cellStart[nc]; s < end; s++)
                         {
                             int j = sorted[s];
-                            if (j == i) continue;
+                            if (j == i || surfer[j]) continue;   // a crowd surfer is above everyone's heads
                             Vector2 d = p - position[j];
                             float dsq = d.sqrMagnitude;
                             bool fallen = state[j] == AgentState.Injured;
@@ -482,6 +511,8 @@ namespace CrushHour
                     }
                 }
 
+                if (surfer[i]) push = Vector2.zero;
+                if (surge[i] > 0f && hurry[i] <= 0f) surge[i] = Mathf.Max(0f, surge[i] - 0.5f * dt);
                 float localDensity = density[c];
                 int fd = venue.fireDistance[c];
                 float pv = panic[i];
@@ -580,10 +611,19 @@ namespace CrushHour
                     }
                     desired = Vector2.zero;
                 }
+                else if (fighting[i] && !InDanger(venue, c))
+                {
+                    // Shoving on the spot; the crowd still pushes them about.
+                    desired = Vector2.zero;
+                }
                 else if (listening && !InDanger(venue, c))
                 {
                     // Standing still while a steward calms them down; they'll be sent on their way once calm.
                     desired = Vector2.zero;
+                }
+                else if (child[i] && (escortedBy[i] >= 0 || !evacuating[i]))
+                {
+                    desired = ChildVelocity(i, c, p, venue, incident, fd, localDensity);
                 }
                 else if (drunk[i])
                 {
@@ -591,7 +631,29 @@ namespace CrushHour
                 }
                 else if (!evacuating[i])
                 {
-                    desired = AmbientVelocity(i, p, venue, localDensity);
+                    Vector2 to = anchor[i] - p;
+                    float m = to.magnitude;
+                    if (surfer[i])
+                    {
+                        // Passed over the heads towards the front.
+                        desired = m > 0.3f ? to * (0.75f / m) : Vector2.zero;
+                    }
+                    else if (moshRadius[i] > 0f)
+                    {
+                        desired = MoshVelocity(i, p, localDensity);
+                    }
+                    else if (hurry[i] > 0f)
+                    {
+                        // Rushing somewhere (the bar, out of the rain, forward on the drop): push on through the crowd.
+                        hurry[i] -= dt;
+                        float slow = Mathf.Lerp(Mathf.Clamp(1.1f - 0.17f * localDensity, 0.12f, 1f), 1f, surge[i]);
+                        desired = m > 0.6f ? to / m * (settings.walkSpeed * personalSpeed[i] * (1.15f + 0.5f * surge[i]) * slow) : Vector2.zero;
+                    }
+                    else
+                    {
+                        // Still enjoying the show: wander, watch, queue (main's ambient behaviour).
+                        desired = AmbientVelocity(i, p, venue, localDensity);
+                    }
                 }
                 else
                 {
@@ -634,7 +696,7 @@ namespace CrushHour
 
                 velocity[i] = Vector2.MoveTowards(velocity[i], desired, settings.acceleration * dt);
                 // Panicked people give way less, so they compress the crowd around them; organised queues don't.
-                float giveWay = orderly ? 1f : Mathf.Lerp(1f, 0.55f, panic[i]);
+                float giveWay = orderly ? 1f : Mathf.Lerp(1f, 0.55f, Mathf.Max(panic[i], surge[i]));
                 Vector2 next = p + velocity[i] * dt + Vector2.ClampMagnitude(push * giveWay, 0.15f);
                 next = ResolveWalls(venue, p, next);
                 // A strolling guest can be jostled by neighbours, particularly near the ticket lanes.
@@ -765,6 +827,43 @@ namespace CrushHour
             return to;
         }
 
+        /// <summary>Mosh pit: run round the pit's centre, keeping to about 60 % of its radius, at a jog.</summary>
+        Vector2 MoshVelocity(int i, Vector2 p, float localDensity)
+        {
+            Vector2 from = p - moshCenter[i];
+            float dist = from.magnitude;
+            if (dist < 0.01f) from = new Vector2(1f, 0f);
+            Vector2 radial = from / Mathf.Max(0.01f, dist);
+            Vector2 tangent = new Vector2(-radial.y, radial.x);
+            float ring = moshRadius[i] * 0.6f;
+            Vector2 dir = (tangent - radial * Mathf.Clamp((dist - ring) / Mathf.Max(1f, ring), -1f, 1f)).normalized;
+            return dir * (settings.walkSpeed * personalSpeed[i] * 1.7f);
+        }
+
+        /// <summary>The game hurts someone directly (fell at the gate, landed badly, trampled in a pit): counted as crushed.</summary>
+        public void InjureByCrush(int i)
+        {
+            if (state[i] != AgentState.Active) return;
+            surfer[i] = false;
+            moshRadius[i] = 0f;
+            Injure(i);
+            InjuredByCrush++;
+        }
+
+        /// <summary>Show's over: everyone who can still walk out (not the drunk) starts heading for the exits.</summary>
+        public void StartExodus()
+        {
+            for (int i = 0; i < count; i++)
+            {
+                if (state[i] != AgentState.Active || drunk[i]) continue;
+                evacuating[i] = true;
+                hurry[i] = 0f;
+                moshRadius[i] = 0f;
+                surfer[i] = false;
+                dancing[i] = false;
+            }
+        }
+
         /// <summary>Close to the flames or in smoke: no time to stand and listen or queue patiently, get out first.</summary>
         bool InDanger(FestivalVenue venue, int cell) => venue.fireDistance[cell] < 3 || venue.smoke[cell] > settings.smokeNoticeLevel;
 
@@ -804,6 +903,38 @@ namespace CrushHour
             IntoxicatedCount = intoxicated;
             CoughingCount = coughing;
             DrunkInsideCount = drunkInside;
+        }
+
+        /// <summary>
+        /// A lost child: follows its escort when it has one; otherwise runs from close flames or wanders up to 10 m from
+        /// where it got lost, at a slow, aimless pace. Deterministic noise, like the drunk walk.
+        /// </summary>
+        Vector2 ChildVelocity(int i, int c, Vector2 p, FestivalVenue venue, bool incident, int fd, float localDensity)
+        {
+            if (escortedBy[i] >= 0)
+            {
+                Vector2 to = escortPoint[i] - p;
+                float gap = to.magnitude;
+                if (gap < 0.3f) return Vector2.zero;
+                return to / gap * (escortSpeed[i] * (gap > 1.5f ? 1.3f : 1f));
+            }
+            Vector2 dir;
+            float pace;
+            if (incident && fd < settings.fleeDistance && venue.fleeDirection[c] != Vector2.zero)
+            {
+                dir = (FestivalVenue.CellCenter(c) + venue.fleeDirection[c] - p).normalized;
+                pace = 1f;
+            }
+            else
+            {
+                float heading = SmoothNoise(i * 0.517f + 3.1f, simTime * 0.05f) * Mathf.PI * 4f;
+                dir = new Vector2(Mathf.Cos(heading), Mathf.Sin(heading));
+                Vector2 home = anchor[i] - p;
+                if (home.sqrMagnitude > 100f) dir = Vector2.Lerp(dir, home.normalized, 0.7f).normalized;
+                pace = 0.55f;
+            }
+            float slow = Mathf.Clamp(1.1f - 0.17f * localDensity, 0.12f, 1f);
+            return dir * (settings.walkSpeed * personalSpeed[i] * pace * slow);
         }
 
         /// <summary>

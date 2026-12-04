@@ -265,13 +265,17 @@ namespace CrushHour
                 noiseMaterial.SetTextureOffset("_BaseMap", new Vector2(Random.value, Random.value));
 
             // Beacon: a rotating red sweep and a pulsing glow while the incident is on.
-            float pulse = alarm ? 0.5f + 0.5f * Mathf.Sin(now * Mathf.PI * 2f * 1.2f) : 0f;
+            // Red while an incident is on; yellow (slower, softer, no siren) when the evening's HEAT is above 90 %.
+            bool yellow = !alarm && heatAlarm, beacon = alarm || yellow;
+            var beaconColor = yellow ? new Color(1f, 0.75f, 0.05f) : new Color(1f, 0.08f, 0.04f);
+            float pulse = beacon ? 0.5f + 0.5f * Mathf.Sin(now * Mathf.PI * 2f * (yellow ? 0.8f : 1.2f)) : 0f;
             if (alarmLight != null)
             {
-                alarmLight.intensity = alarm ? 6f + 10f * pulse : 0f;
-                alarmLight.transform.rotation = Root.rotation * Quaternion.Euler(25f, now * 220f, 0f);
+                alarmLight.color = beaconColor;
+                alarmLight.intensity = beacon ? (yellow ? 3f + 6f * pulse : 6f + 10f * pulse) : 0f;
+                alarmLight.transform.rotation = Root.rotation * Quaternion.Euler(25f, now * (yellow ? 160f : 220f), 0f);
             }
-            if (alarmMaterial != null) alarmMaterial.SetColor("_EmissionColor", new Color(1f, 0.08f, 0.04f) * (alarm ? 1f + 5f * pulse : 0f));
+            if (alarmMaterial != null) alarmMaterial.SetColor("_EmissionColor", beaconColor * (beacon ? 1f + 5f * pulse : 0f));
 
             if (alarmSource != null)
             {
@@ -313,13 +317,32 @@ namespace CrushHour
         }
 
         /// <summary>CCTV cameras skip shadows, post-processing and anti-aliasing (cheaper).</summary>
-        static void CheapCamera(Camera cam)
+        void CheapCamera(Camera cam)
         {
             var data = cam.GetUniversalAdditionalCameraData();
             if (data == null) return;
             data.renderShadows = false;
             data.renderPostProcessing = false;
             data.antialiasing = AntialiasingMode.None;
+            LeanRenderer(cam);
+        }
+
+        [Tooltip("Renderer (index in the URP asset's renderer list) for the CCTV, video wall and minimap cameras: PC_Renderer_CCTV, without SSAO. -1 = the default renderer.")]
+        public int cctvRendererIndex = 1;
+
+        /// <summary>
+        /// Off-screen cameras: the renderer without SSAO (no depth-normals prepass and AO pass per CCTV render) and no
+        /// copies of the depth and colour buffers (nothing they draw reads them).
+        /// </summary>
+        void LeanRenderer(Camera cam)
+        {
+            var data = cam.GetUniversalAdditionalCameraData();
+            if (data == null) return;
+            var asset = UniversalRenderPipeline.asset;
+            if (cctvRendererIndex >= 0 && asset != null && cctvRendererIndex < asset.rendererDataList.Length)
+                data.SetRenderer(cctvRendererIndex);
+            data.requiresDepthOption = CameraOverrideOption.Off;
+            data.requiresColorOption = CameraOverrideOption.Off;
         }
 
         // ---------------------------------------------------------------- Sounds (made in code)

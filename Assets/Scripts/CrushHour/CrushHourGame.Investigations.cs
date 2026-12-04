@@ -62,6 +62,7 @@ namespace CrushHour
         bool AvailableForReport(int index)
         {
             var unit = units[index];
+            if (!OnDuty(unit)) return false;   // police waiting off-site (control room)
             if (unit.escortPhase != EscortPhase.None || unit.clearingDoor >= 0 || unit.path.Count != 0) return false;
             foreach (var report in fieldReports)
                 if (report.officer == index) return false;

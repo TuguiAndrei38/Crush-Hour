@@ -227,8 +227,10 @@ namespace CrushHour
 
             if (Focused)
             {
+                // Right mouse held + moved turns the camera (PTZ); a plain right click (no movement) still leaves.
+                bool plainRightClick = PtzInput(mouse, keyboard);
                 bool leave = (keyboard != null && (keyboard.escapeKey.wasPressedThisFrame || keyboard.eKey.wasPressedThisFrame))
-                             || (mouse != null && mouse.rightButton.wasPressedThisFrame);
+                             || plainRightClick;
                 if (leave)
                 {
                     EscapeTakenByRoom = keyboard != null && keyboard.escapeKey.wasPressedThisFrame;
@@ -238,7 +240,7 @@ namespace CrushHour
             else
             {
                 // The exits board first (it sits in front of the minimap). E or a left click presses what's aimed at.
-                bool interact = keyboard != null && keyboard.eKey.wasPressedThisFrame;
+                bool interact = keyboard != null && keyboard.eKey.wasPressedThisFrame && !BatteryInteractionConsumed;
                 BoardInput(ray, LeftClick || interact);
                 if (boardHover != null) return;
                 if (interact && onScreen) EnterFocus(screen);
@@ -311,6 +313,7 @@ namespace CrushHour
 
         public void ExitFocus()
         {
+            rightHeld = false;
             Focused = false;
             FocusedScreen = null;
         }
