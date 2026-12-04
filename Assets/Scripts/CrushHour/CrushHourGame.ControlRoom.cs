@@ -62,6 +62,8 @@ namespace CrushHour
             UpdateBoard();
             UpdateInfoScreens();
             UpdateEveningFrame();   // week 8: phases timeline, music, lights, moment markers
+            UpdateBattery();        // week 9: radio battery (charging, late orders, RESOURCES screen)
+            UpdateInjuryMarkers();  // week 9: a cross over each injured person (green → yellow → red, white treated)
         }
 
         // ---------------------------------------------------------------- Info screens and wall clock (step 7)
@@ -104,15 +106,15 @@ namespace CrushHour
                 var sb = new System.Text.StringBuilder();
                 foreach (var u in units)
                 {
-                    string where = u.role == Role.Megaphone ? "" : u.homeRegion >= 0 ? venue.regions[u.homeRegion].name : "Patrol";
+                    string where = u.role == Role.Megaphone ? (PoliceLimited ? PoliceStatus(u) : "") : u.homeRegion >= 0 ? venue.regions[u.homeRegion].name : "Patrol";
                     var c = RadioColor(u);
                     string name = $"{Callsign(u),-9} {where}";
                     if (name.Length > 24) name = name.Substring(0, 24);
                     sb.Append("<color=#").Append(ColorUtility.ToHtmlStringRGB(c)).Append('>').Append(name.PadRight(25)).Append("</color>")
-                      .Append(UnitStatus(u)).Append('\n');
+                      .Append(UnitStatus(u)).Append(StaminaBar(u)).Append('\n');
                 }
                 controlRoom.TeamText.text = sb.ToString();
-                controlRoom.TeamTitle.text = $"<b>TEAM</b>   <color=#9fb0c0>{FreeGateCrews}/{difficultySettings.gateCrews} gate crews free</color>";
+                controlRoom.TeamTitle.text = $"<b>TEAM</b>   <color=#9fb0c0>{FreeGateCrews}/{TotalGateCrews} gate crews free</color>";
             }
 
             if (controlRoom.ClockText != null)
@@ -154,7 +156,7 @@ namespace CrushHour
                     perMinute = i < exitRate.Length ? exitRate[i] : 0f,
                 };
             }
-            controlRoom.UpdateBoard(boardExits, FreeGateCrews, difficultySettings.gateCrews, phase == Phase.Planning);
+            controlRoom.UpdateBoard(boardExits, FreeGateCrews, TotalGateCrews, phase == Phase.Planning);
         }
 
         /// <summary>The zone an incident is in: its own region, else the region of its focus cell (-1 outside every zone).</summary>
@@ -283,7 +285,8 @@ namespace CrushHour
             }
             for (int i = 0; i < unitMarkers.Count; i++)
             {
-                bool used = i < units.Count;
+                bool used = i < units.Count && OnDuty(units[i]);   // off-site police: no marker
+                if (used && Tired(units[i]) && Mathf.Repeat(Time.unscaledTime, 0.8f) < 0.35f) used = false;   // tired patrols blink
                 unitMarkers[i].gameObject.SetActive(used);
                 if (!used) continue;
                 var u = units[i];

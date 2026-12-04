@@ -240,7 +240,7 @@ namespace CrushHour
             else
             {
                 // The exits board first (it sits in front of the minimap). E or a left click presses what's aimed at.
-                bool interact = keyboard != null && keyboard.eKey.wasPressedThisFrame;
+                bool interact = keyboard != null && keyboard.eKey.wasPressedThisFrame && !BatteryInteractionConsumed;
                 BoardInput(ray, LeftClick || interact);
                 if (boardHover != null) return;
                 if (interact && onScreen) EnterFocus(screen);

@@ -99,6 +99,9 @@ namespace CrushHour
             { "M_Walkie_Body", new(0.040f, 0.042f, 0.045f) }, { "M_Walkie_Rubber", new(0.022f, 0.022f, 0.024f) },
             { "M_Walkie_Grille", new(0.010f, 0.010f, 0.011f) }, { "M_Walkie_Keys", new(0.15f, 0.155f, 0.16f) },
             { "M_Walkie_Accent", new(0.95f, 0.45f, 0.08f) }, { "M_Walkie_LED", new(0.9f, 0.1f, 0.08f) },
+            { "M_Charger_Body", new(0.060f, 0.062f, 0.068f) }, { "M_Charger_Slot", new(0.015f, 0.015f, 0.017f) },
+            { "M_Charger_Contacts", new(0.75f, 0.62f, 0.30f) }, { "M_Charger_LED", new(0.10f, 0.85f, 0.25f) },
+            { "M_Charger_Rubber", new(0.020f, 0.020f, 0.022f) },
             { "M_Chair_Fabric", new(0.050f, 0.055f, 0.065f) }, { "M_Chair_Frame", new(0.020f, 0.020f, 0.022f) },
             { "M_Chair_Metal", new(0.50f, 0.51f, 0.53f) },
             { "M_Cctv_Body", new(0.85f, 0.86f, 0.88f) }, { "M_Cctv_Lens", new(0.02f, 0.02f, 0.025f) },
@@ -249,6 +252,7 @@ namespace CrushHour
             yaw = pitch = 0f;
             seat = EyePos;
             SetupWalkie(camera);
+            SetupBatteryProps();
             ApplyView();
         }
 
@@ -284,6 +288,7 @@ namespace CrushHour
             ApplyView();
             UpdateWindowView();
             ProcessPowerInteraction();
+            ProcessBatteryInteraction();   // the radio charger on the desk, the spare battery on the shelf
             ProcessPointer();   // after the view is placed: the pointer ray is exactly what's on screen
         }
 
@@ -361,14 +366,15 @@ namespace CrushHour
         void AnimateWalkie()
         {
             if (walkie == null) return;
-            walkie.gameObject.SetActive(lookEnabled && !Focused);
+            walkie.gameObject.SetActive(lookEnabled && !Focused && !RadioDocked);
             walkieRaise = Mathf.MoveTowards(walkieRaise, radioOpen ? 1f : 0f, Time.unscaledDeltaTime * 5f);
             float t = Mathf.SmoothStep(0f, 1f, walkieRaise);
             // Low left, screen towards the eye; raised and closer while talking.
             walkie.localPosition = Vector3.Lerp(new Vector3(-0.2f, -0.27f, 0.42f), new Vector3(-0.15f, -0.17f, 0.34f), t);
             walkie.localRotation = Quaternion.Euler(Mathf.Lerp(-12f, -4f, t), 180f + Mathf.Lerp(18f, 8f, t), Mathf.Lerp(10f, 4f, t));
             if (walkieLed != null)
-                walkieLed.SetColor("_EmissionColor", radioOpen ? new Color(1f, 0.1f, 0.05f) * 3f : Color.black);
+                walkieLed.SetColor("_EmissionColor", WalkieLedColor());
+            UpdateWalkieScreen();
         }
 
         void OnGUI()
