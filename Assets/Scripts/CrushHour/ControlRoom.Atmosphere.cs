@@ -1,0 +1,386 @@
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
+
+namespace CrushHour
+{
+    /// <summary>
+    /// Step 8: atmosphere and performance. A CCTV look on every screen (scanlines + vignette overlay, flickering
+    /// noise), a red alarm beacon and light that pulse during an incident, sounds made in code (monitor hum, alarm),
+    /// and an automatic quality step-down when frames get slow.
+    /// </summary>
+    public partial class ControlRoom
+    {
+        [Header("Atmosphere")]
+        [Range(0f, 1f)] public float screenScanlines = 0.22f;
+        [Range(0f, 1f)] public float screenNoise = 0.05f;
+        [Range(0f, 1f)] public float humVolume = 0.08f, alarmVolume = 0.18f;
+
+        [Header("Performance")]
+        [Tooltip("Lower the CCTV refresh rates when the frame time stays above this (s; 1/40 = 40 fps).")]
+        public float slowFrameTime = 1f / 40f;
+        public bool adaptiveQuality = true;
+
+        /// <summary>Set by the game every frame: an incident is on (the alarm beacon and siren run).</summary>
+        [System.NonSerialized] public bool alarm;
+
+        Transform overlayRoot;
+        Material scanlineMaterial, noiseMaterial;
+        Texture2D scanlineTexture, noiseTexture;
+        Light alarmLight;
+        Material alarmMaterial;
+        AudioSource humSource, alarmSource;
+        float smoothedFrame = 1f / 60f, slowFor, fastFor;
+        int qualityLevel;   // 0 full, 1 reduced, 2 low
+        static readonly float[] FeedFpsLevels = { 8f, 6f, 4f }, WallFpsLevels = { 30f, 20f, 15f }, MinimapFpsLevels = { 5f, 4f, 3f };
+
+        readonly Dictionary<Light, bool> poweredLights = new();
+        readonly Dictionary<Material, Color> poweredEmission = new();
+
+        /// <summary>Blank every display and stop mains-powered equipment immediately; battery guidance stays usable.</summary>
+        internal void ApplyElectricalPowerState(bool powered)
+        {
+            if (!powered)
+            {
+                ExitFocus();
+                focusBlend = 0f;
+                groundCacheValid = false;
+                PointerOnWall = false;
+                boardHover = null;
+                SuspendCctv();
+                foreach (var feed in feeds)
+                {
+                    ClearScreenTexture(feed.texture);
+                    if (feed.frameMaterial != null) feed.frameMaterial.SetColor("_EmissionColor", Color.black);
+                }
+                ClearScreenTexture(wallTexture);
+                ClearScreenTexture(minimapTexture);
+                if (Root != null)
+                {
+                    foreach (var light in Root.GetComponentsInChildren<Light>(true))
+                    {
+                        if (light.name.StartsWith("Battery ")) continue;
+                        if (!poweredLights.ContainsKey(light)) poweredLights.Add(light, light.enabled);
+                        light.enabled = false;
+                    }
+                    foreach (var renderer in Root.GetComponentsInChildren<Renderer>(true))
+                        foreach (var material in renderer.sharedMaterials)
+                        {
+                            if (material == null || !material.HasProperty("_EmissionColor") ||
+                                material.name.StartsWith("Battery ") || material.name.StartsWith("M_Room_ExitSign")) continue;
+                            if (!poweredEmission.ContainsKey(material)) poweredEmission.Add(material, material.GetColor("_EmissionColor"));
+                            material.SetColor("_EmissionColor", Color.black);
+                        }
+                }
+                if (humSource != null) { humSource.volume = 0f; humSource.Stop(); }
+                if (alarmSource != null) { alarmSource.volume = 0f; alarmSource.Stop(); }
+                if (alarmLight != null) alarmLight.intensity = 0f;
+                if (alarmMaterial != null) alarmMaterial.SetColor("_EmissionColor", Color.black);
+            }
+            else
+            {
+                foreach (var light in poweredLights) if (light.Key != null) light.Key.enabled = light.Value;
+                foreach (var material in poweredEmission) if (material.Key != null) material.Key.SetColor("_EmissionColor", material.Value);
+                poweredLights.Clear();
+                poweredEmission.Clear();
+                foreach (var feed in feeds) { feed.nextRender = 0f; feed.captionTick = -1; }
+                nextWallRender = nextMinimapRender = 0f;
+                wallCaptionTick = -1;
+                if (humSource != null)
+                {
+                    humSource.volume = humVolume;
+                    if (!humSource.isPlaying) humSource.Play();
+                }
+            }
+            if (overlayRoot != null) overlayRoot.gameObject.SetActive(powered);
+            SetInfoPower(powered);
+        }
+
+        static void ClearScreenTexture(RenderTexture texture)
+        {
+            if (texture == null) return;
+            var previous = RenderTexture.active;
+            try
+            {
+                if (!texture.IsCreated()) texture.Create();
+                RenderTexture.active = texture;
+                GL.Clear(true, true, Color.black);
+            }
+            finally { RenderTexture.active = previous; }
+        }
+
+        /// <summary>Overlay quads in front of every screen (after BuildScreenSurfaces).</summary>
+        void BuildScreenOverlays()
+        {
+            if (overlayRoot != null) Destroy(overlayRoot.gameObject);
+            overlayRoot = new GameObject("Screen Overlays").transform;
+            overlayRoot.SetParent(Root, true);
+            EnsureOverlayMaterials();
+            foreach (var s in screens)
+            {
+                if (s.kind == ScreenKind.Window) continue;   // a window, not a CCTV picture
+                var rot = Quaternion.LookRotation(-s.normal, s.up);
+                OverlayQuad(s, scanlineMaterial, 0.0012f, rot);
+                OverlayQuad(s, noiseMaterial, 0.0018f, rot);
+            }
+        }
+
+        void OverlayQuad(ScreenSurface s, Material material, float lift, Quaternion rot)
+        {
+            var go = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            Destroy(go.GetComponent<Collider>());
+            go.name = $"{s.kind} overlay";
+            go.transform.SetParent(overlayRoot, true);
+            go.transform.SetPositionAndRotation(s.center + s.normal * lift, rot);
+            go.transform.localScale = new Vector3(s.width, s.height, 1f);
+            var r = go.GetComponent<Renderer>();
+            r.sharedMaterial = material;
+            r.shadowCastingMode = ShadowCastingMode.Off;
+            r.receiveShadows = false;
+            go.layer = RoomLayer;
+        }
+
+        void EnsureOverlayMaterials()
+        {
+            if (scanlineMaterial != null) return;
+            // Scanlines (every other row darker) and a soft vignette, as alpha over black.
+            const int w = 64, h = 256;
+            scanlineTexture = new Texture2D(w, h, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp, name = "CCTV scanlines" };
+            var px = new Color[w * h];
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++)
+                {
+                    float u = x / (w - 1f) * 2f - 1f, v = y / (h - 1f) * 2f - 1f;
+                    float vignette = Mathf.Clamp01((u * u * 0.6f + v * v * 0.8f) - 0.15f) * 0.9f;
+                    float line = (y % 2 == 0) ? screenScanlines : 0f;
+                    px[y * w + x] = new Color(0f, 0f, 0f, Mathf.Clamp01(line + vignette));
+                }
+            scanlineTexture.SetPixels(px);
+            scanlineTexture.Apply();
+            scanlineMaterial = OverlayMaterial("CCTV scanlines", scanlineTexture, Color.black, false);
+
+            // Noise: white speckles, the texture offset jumps every frame.
+            const int n = 128;
+            noiseTexture = new Texture2D(n, n, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Point, name = "CCTV noise" };
+            var noise = new Color[n * n];
+            var rng = new System.Random(11);
+            for (int i = 0; i < noise.Length; i++)
+            {
+                float a = (float)rng.NextDouble();
+                noise[i] = new Color(1f, 1f, 1f, a * a * screenNoise);
+            }
+            noiseTexture.SetPixels(noise);
+            noiseTexture.Apply();
+            noiseMaterial = OverlayMaterial("CCTV noise", noiseTexture, Color.black, true);
+            noiseMaterial.SetTextureScale("_BaseMap", new Vector2(4f, 3f));
+        }
+
+        Material OverlayMaterial(string name, Texture texture, Color color, bool glow)
+        {
+            var m = new Material(litMaterial != null ? litMaterial : new Material(Shader.Find("Universal Render Pipeline/Lit"))) { name = name };
+            m.SetTexture("_BaseMap", texture);
+            m.SetColor("_BaseColor", color);
+            m.SetFloat("_Smoothness", 0f);
+            Matte(m);
+            if (glow)
+            {
+                // Black base (the room lamps must not light the speckles up), a faint glow of its own.
+                m.EnableKeyword("_EMISSION");
+                m.SetTexture("_EmissionMap", texture);
+                m.SetColor("_EmissionColor", new Color(0.35f, 0.35f, 0.35f));
+            }
+            MakeTransparent(m);
+            ownedBoardMaterials.Add(m);
+            return m;
+        }
+
+        /// <summary>No specular highlights or reflections: the ceiling lamps don't glare on it.</summary>
+        internal static void Matte(Material m)
+        {
+            m.SetFloat("_Smoothness", 0f);
+            m.SetFloat("_SpecularHighlights", 0f);
+            m.EnableKeyword("_SPECULARHIGHLIGHTS_OFF");
+            m.SetFloat("_EnvironmentReflections", 0f);
+            m.EnableKeyword("_ENVIRONMENTREFLECTIONS_OFF");
+        }
+
+        /// <summary>The red beacon on the front wall, a red light that sweeps the room, and the looping sounds. Once, after Build.</summary>
+        void SetupAtmosphere()
+        {
+            if (roomShell != null)
+                foreach (var r in roomShell.GetComponentsInChildren<Renderer>(true))
+                {
+                    var mats = r.sharedMaterials;
+                    for (int i = 0; i < mats.Length; i++)
+                        if (mats[i] != null && mats[i].name.StartsWith("M_Room_Alarm"))
+                        {
+                            alarmMaterial ??= new Material(mats[i]) { name = "Alarm beacon" };
+                            alarmMaterial.EnableKeyword("_EMISSION");
+                            mats[i] = alarmMaterial;
+                            r.sharedMaterials = mats;
+                            if (alarmLight == null)
+                            {
+                                alarmLight = new GameObject("Alarm Light").AddComponent<Light>();
+                                alarmLight.transform.SetParent(Root, false);
+                                alarmLight.transform.position = r.bounds.center + Root.forward * 0.3f;
+                                alarmLight.type = LightType.Spot;
+                                alarmLight.spotAngle = 70f;
+                                alarmLight.range = 16f;
+                                alarmLight.color = new Color(1f, 0.08f, 0.04f);
+                                alarmLight.intensity = 0f;
+                                alarmLight.shadows = LightShadows.None;
+                                alarmLight.cullingMask = 1 << RoomLayer;
+                                alarmLight.gameObject.layer = RoomLayer;
+                            }
+                        }
+                }
+            if (alarmMaterial != null) ownedBoardMaterials.Add(alarmMaterial);
+
+            humSource = gameObject.AddComponent<AudioSource>();
+            humSource.clip = MakeHum();
+            humSource.loop = true;
+            humSource.spatialBlend = 0f;
+            humSource.volume = humVolume;
+            humSource.Play();
+            alarmSource = gameObject.AddComponent<AudioSource>();
+            alarmSource.clip = MakeSiren();
+            alarmSource.loop = true;
+            alarmSource.spatialBlend = 0f;
+            alarmSource.volume = 0f;
+        }
+
+        void AnimateAtmosphere()
+        {
+            if (PowerOut)
+            {
+                if (alarmLight != null) alarmLight.intensity = 0f;
+                if (alarmMaterial != null) alarmMaterial.SetColor("_EmissionColor", Color.black);
+                if (humSource != null) humSource.volume = 0f;
+                if (alarmSource != null) alarmSource.volume = 0f;
+                return;
+            }
+            float now = Time.unscaledTime;
+            if (noiseMaterial != null)
+                noiseMaterial.SetTextureOffset("_BaseMap", new Vector2(Random.value, Random.value));
+
+            // Beacon: a rotating red sweep and a pulsing glow while the incident is on.
+            // Red while an incident is on; yellow (slower, softer, no siren) when the evening's HEAT is above 90 %.
+            bool yellow = !alarm && heatAlarm, beacon = alarm || yellow;
+            var beaconColor = yellow ? new Color(1f, 0.75f, 0.05f) : new Color(1f, 0.08f, 0.04f);
+            float pulse = beacon ? 0.5f + 0.5f * Mathf.Sin(now * Mathf.PI * 2f * (yellow ? 0.8f : 1.2f)) : 0f;
+            if (alarmLight != null)
+            {
+                alarmLight.color = beaconColor;
+                alarmLight.intensity = beacon ? (yellow ? 3f + 6f * pulse : 6f + 10f * pulse) : 0f;
+                alarmLight.transform.rotation = Root.rotation * Quaternion.Euler(25f, now * (yellow ? 160f : 220f), 0f);
+            }
+            if (alarmMaterial != null) alarmMaterial.SetColor("_EmissionColor", beaconColor * (beacon ? 1f + 5f * pulse : 0f));
+
+            if (alarmSource != null)
+            {
+                float target = alarm ? alarmVolume : 0f;
+                alarmSource.volume = Mathf.MoveTowards(alarmSource.volume, target, Time.unscaledDeltaTime * 0.5f);
+                if (alarmSource.volume > 0f && !alarmSource.isPlaying) alarmSource.Play();
+                if (alarmSource.volume <= 0f && alarmSource.isPlaying) alarmSource.Stop();
+            }
+            if (humSource != null) humSource.volume = humVolume;
+
+            AdaptQuality();
+        }
+
+        /// <summary>When frames stay slow for 2 s, step the CCTV/wall/minimap refresh down; back up after 8 s of fast frames.</summary>
+        void AdaptQuality()
+        {
+            if (!adaptiveQuality) return;
+            smoothedFrame = Mathf.Lerp(smoothedFrame, Time.unscaledDeltaTime, 0.05f);
+            if (smoothedFrame > slowFrameTime) { slowFor += Time.unscaledDeltaTime; fastFor = 0f; }
+            else if (smoothedFrame < slowFrameTime * 0.7f) { fastFor += Time.unscaledDeltaTime; slowFor = 0f; }
+            int level = qualityLevel;
+            if (slowFor > 2f && level < 2) { level++; slowFor = 0f; fastFor = -20f; }   // stay down at least ~20 s
+            if (fastFor > 8f && level > 0) { level--; fastFor = 0f; }
+            if (level == qualityLevel) return;
+            qualityLevel = level;
+            deskFps = FeedFpsLevels[level];
+            wallRefresh = WallFpsLevels[level];
+            minimapRefresh = MinimapFpsLevels[level];
+            rendersPerFrame = level == 2 ? 1 : 2;
+            Debug.Log($"Crush Hour: control room quality {(level == 0 ? "full" : level == 1 ? "reduced" : "low")} " +
+                      $"(desk feeds {deskFps} fps, wall {wallRefresh} fps, minimap {minimapRefresh} fps).");
+        }
+
+        /// <summary>The operator's own camera: no shadow pass (nothing in the room casts shadows).</summary>
+        static void NoShadows(Camera cam)
+        {
+            var data = cam.GetUniversalAdditionalCameraData();
+            if (data != null) data.renderShadows = false;
+        }
+
+        /// <summary>CCTV cameras skip shadows, post-processing and anti-aliasing (cheaper).</summary>
+        void CheapCamera(Camera cam)
+        {
+            var data = cam.GetUniversalAdditionalCameraData();
+            if (data == null) return;
+            data.renderShadows = false;
+            data.renderPostProcessing = false;
+            data.antialiasing = AntialiasingMode.None;
+            LeanRenderer(cam);
+        }
+
+        [Tooltip("Renderer (index in the URP asset's renderer list) for the CCTV, video wall and minimap cameras: PC_Renderer_CCTV, without SSAO. -1 = the default renderer.")]
+        public int cctvRendererIndex = 1;
+
+        /// <summary>
+        /// Off-screen cameras: the renderer without SSAO (no depth-normals prepass and AO pass per CCTV render) and no
+        /// copies of the depth and colour buffers (nothing they draw reads them).
+        /// </summary>
+        void LeanRenderer(Camera cam)
+        {
+            var data = cam.GetUniversalAdditionalCameraData();
+            if (data == null) return;
+            var asset = UniversalRenderPipeline.asset;
+            if (cctvRendererIndex >= 0 && asset != null && cctvRendererIndex < asset.rendererDataList.Length)
+                data.SetRenderer(cctvRendererIndex);
+            data.requiresDepthOption = CameraOverrideOption.Off;
+            data.requiresColorOption = CameraOverrideOption.Off;
+        }
+
+        // ---------------------------------------------------------------- Sounds (made in code)
+
+        static AudioClip MakeHum()
+        {
+            const int rate = 22050;
+            int length = rate * 2;   // loops seamlessly: whole cycles of 50/100/150 Hz in 2 s
+            var data = new float[length];
+            var r = new System.Random(3);
+            for (int i = 0; i < length; i++)
+            {
+                float t = i / (float)rate;
+                data[i] = 0.5f * Mathf.Sin(2f * Mathf.PI * 50f * t) + 0.3f * Mathf.Sin(2f * Mathf.PI * 100f * t)
+                        + 0.12f * Mathf.Sin(2f * Mathf.PI * 150f * t) + 0.08f * ((float)r.NextDouble() * 2f - 1f);
+            }
+            var clip = AudioClip.Create("Monitor hum", length, 1, rate, false);
+            clip.SetData(data, 0);
+            return clip;
+        }
+
+        static AudioClip MakeSiren()
+        {
+            const int rate = 22050;
+            int length = rate * 2;   // two-tone: 0.5 s high, 0.5 s low, twice
+            var data = new float[length];
+            float phase = 0f;
+            for (int i = 0; i < length; i++)
+            {
+                float t = i / (float)rate;
+                float f = Mathf.Repeat(t, 1f) < 0.5f ? 880f : 660f;
+                phase += 2f * Mathf.PI * f / rate;
+                float square = Mathf.Sin(phase) > 0f ? 1f : -1f;
+                data[i] = (0.6f * Mathf.Sin(phase) + 0.15f * square) * 0.7f;
+            }
+            var clip = AudioClip.Create("Alarm", length, 1, rate, false);
+            clip.SetData(data, 0);
+            return clip;
+        }
+    }
+}

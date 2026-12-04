@@ -58,6 +58,12 @@ namespace CrushHour
     public class Region
     {
         public string name;
+        /// <summary>1-based zone number: the same on the minimap, the CAM numbers, the radio and the board.</summary>
+        public int number;
+        /// <summary>"Z3": the zone's radio code.</summary>
+        public string Code => $"Z{number}";
+        /// <summary>"Z3 West Stand".</summary>
+        public string Label => $"Z{number} {name}";
         /// <summary>Walkable cell near the middle of the region: where its patrol stands.</summary>
         public Vector2Int post;
         public Color color;
@@ -423,9 +429,28 @@ namespace CrushHour
             return new RectInt(xMin, yMin, xMax - xMin, yMax - yMin);
         }
 
+        /// <summary>
+        /// One colour per zone number, the same on every map and everywhere in the game (minimap, radio, CAM captions,
+        /// board buttons, patrol caps, the zone borders on the ground). Nine hues far apart so no two zones look alike.
+        /// </summary>
+        public static readonly Color[] ZonePalette =
+        {
+            new(1.00f, 0.32f, 0.32f),   // Z1 red
+            new(1.00f, 0.62f, 0.11f),   // Z2 orange
+            new(1.00f, 0.87f, 0.20f),   // Z3 yellow
+            new(0.48f, 0.84f, 0.24f),   // Z4 lime
+            new(0.15f, 0.77f, 0.63f),   // Z5 teal
+            new(0.25f, 0.77f, 1.00f),   // Z6 sky
+            new(0.31f, 0.43f, 1.00f),   // Z7 blue
+            new(0.67f, 0.40f, 1.00f),   // Z8 purple
+            new(1.00f, 0.40f, 0.77f),   // Z9 pink
+        };
+
+        /// <param name="color">Ignored: zones are coloured by number (<see cref="ZonePalette"/>).</param>
         void AddRegion(string name, RectInt area, Color color)
         {
-            regions.Add(new Region { name = name, area = area, color = color });
+            int n = regions.Count;
+            regions.Add(new Region { name = name, number = n + 1, area = area, color = ZonePalette[n % ZonePalette.Length] });
         }
 
         /// <summary>
@@ -994,28 +1019,69 @@ namespace CrushHour
             foreach (int s in sources) isSource[s] = false;
         }
 
+        // A goal of -1 builds a tree to every reachable cell. Admissions can then reuse a
+        // single search from each ticket lane for hundreds of different destinations.
+        void SearchPaths(int start, int goal, int[] previous)
+        {
+            Array.Fill(previous, -1);
+            previous[start] = start;
+            int head = 0, tail = 0;
+            queue[tail++] = start;
+            while (head < tail && (goal < 0 || previous[goal] == -1))
+            {
+                int c = queue[head++], cx = c % Width, cy = c / Width;
+                for (int k = 0; k < 8; k++)
+                {
+                    if (!CanStep(cx, cy, k, out int n) || previous[n] != -1) continue;
+                    previous[n] = c;
+                    queue[tail++] = n;
+                }
+            }
+        }
+
+        internal int[] WalkablePathTree(int start)
+        {
+            var previous = new int[CellCount];
+            SearchPaths(start, -1, previous);
+            return previous;
+        }
+
         /// <summary>Shortest walkable path (cell centres, ending exactly at <paramref name="to"/>), or null.</summary>
         public List<Vector2> FindPath(Vector2 from, Vector2 to)
         {
             int start = CellAt(from), goal = CellAt(to);
             if (!IsWalkable(goal) || cells[goal] == CellType.Outside) return null;
-
-            Array.Fill(parent, -1);
-            parent[start] = start;
-            int head = 0, tail = 0;
-            queue[tail++] = start;
-            while (head < tail && parent[goal] == -1)
-            {
-                int c = queue[head++], cx = c % Width, cy = c / Width;
-                for (int k = 0; k < 8; k++)
-                {
-                    if (!CanStep(cx, cy, k, out int n) || parent[n] != -1) continue;
-                    parent[n] = c;
-                    queue[tail++] = n;
-                }
-            }
+            SearchPaths(start, goal, parent);
             if (parent[goal] == -1) return null;
+            return ReconstructPath(start, goal, to);
+        }
 
+        // Reported sites can be inside a stall or a tower. Choose the closest reachable
+        // inspection spot on clear ground using one search from this officer.
+        public List<Vector2> FindInspectionPath(Vector2 from, Vector2 site)
+        {
+            int start = CellAt(from);
+            SearchPaths(start, -1, parent);
+            int goal = -1;
+            float bestDistance = 36f, bestFrom = float.PositiveInfinity;
+            int cx = Mathf.FloorToInt(site.x), cy = Mathf.FloorToInt(site.y);
+            for (int y = Mathf.Max(0, cy - 6); y <= Mathf.Min(Height - 1, cy + 6); y++)
+                for (int x = Mathf.Max(0, cx - 6); x <= Mathf.Min(Width - 1, cx + 6); x++)
+                {
+                    int cell = Index(x, y);
+                    if (parent[cell] < 0 || cells[cell] != CellType.Open || regionOf[cell] < 0 || !IsWalkable(cell)) continue;
+                    Vector2 center = CellCenter(cell);
+                    float distance = (center - site).sqrMagnitude, fromOfficer = (center - from).sqrMagnitude;
+                    if (distance > bestDistance || (distance == bestDistance && fromOfficer >= bestFrom)) continue;
+                    goal = cell;
+                    bestDistance = distance;
+                    bestFrom = fromOfficer;
+                }
+            return goal >= 0 ? ReconstructPath(start, goal, CellCenter(goal)) : null;
+        }
+
+        List<Vector2> ReconstructPath(int start, int goal, Vector2 to)
+        {
             var path = new List<Vector2>();
             for (int c = goal; c != start; c = parent[c]) path.Add(CellCenter(c));
             path.Reverse();

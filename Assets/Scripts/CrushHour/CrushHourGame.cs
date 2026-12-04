@@ -15,9 +15,9 @@ namespace CrushHour
     public partial class CrushHourGame : MonoBehaviour
     {
         /// <summary>Menu (start menu, CrushHourGame.Menu.cs) → Planning → Live → Results.</summary>
-        enum Phase { Menu, Planning, Live, Results }
+        enum Phase { Menu, Arrivals, Planning, Live, Results }
         enum Tool { Command, Barrier }
-        enum Role { Patrolman, Megaphone, Medic }
+        enum Role { Patrolman, Megaphone }
         enum Severity { Info, Good, Warning, Danger }
         /// <summary>Escorting a drunk person: walking to them, walking them to a door, walking back to the post.</summary>
         enum EscortPhase { None, Fetching, Escorting, Returning }
@@ -25,7 +25,7 @@ namespace CrushHour
         enum OrderSide { Front, Back, Left, Right }
 
         /// <summary>A zone patrolman or police officer the player can send around.</summary>
-        partial class Unit
+        class Unit
         {
             public Role role;
             public int number;
@@ -85,8 +85,6 @@ namespace CrushHour
         public int barrierBudget = 60;
         [Tooltip("Police officers with megaphones who announce the situation to everyone in earshot.")]
         public int megaphoneOfficers = 2;
-        [Tooltip("Medics who walk to anyone badly hurt and stabilise them in place once an incident starts.")]
-        public int medicUnits = 2;
         [Tooltip("Dev override: people in this scene, whatever the difficulty (0 = the difficulty's player count). Settings upgrades never reset it.")]
         [Min(0)] public int crowdSizeOverride;
         public float evacuationTimeLimit = 240f;
@@ -123,7 +121,6 @@ namespace CrushHour
         const int MaxStepsPerFrame = 6;
         static readonly float[] Speeds = { 1f, 2f };
         static readonly Vector2[] MegaphonePosts = { new(40, 52), new(64, 52) };
-        static readonly Vector2[] MedicPosts = { new(52, 14), new(52, 60) };
 
         static readonly Color[] AgentColors =
         {
@@ -139,8 +136,6 @@ namespace CrushHour
         static readonly Color PatrolColor = new(1f, 0.92f, 0.2f); // hi-vis vest; the cap and arrow take the zone colour
         static readonly Color PoliceColor = new(0.08f, 0.14f, 0.42f);
         static readonly Color MegaphoneColor = new(0.35f, 0.85f, 1f);
-        static readonly Color MedicColor = new(0.9f, 0.16f, 0.2f);       // red cross
-        static readonly Color MedicUniformColor = new(0.92f, 0.92f, 0.9f); // white coat
         static readonly Color FenceColor = new(0.25f, 0.25f, 0.27f);
         static readonly Color BarrierColor = new(0.9f, 0.9f, 0.85f);
         static readonly Color GateClosedColor = new(0.9f, 0.25f, 0.2f);
@@ -203,6 +198,14 @@ namespace CrushHour
 
         Camera cam;
         TopDownCamera cameraRig;
+        /// <summary>The first-person control room (scene CrushHourControlRoom), or null in the top-down scenes.</summary>
+        ControlRoom controlRoom;
+        TurningPointReplay turningPoint;
+        bool InControlRoom => controlRoom != null;
+        /// <summary>Scene the start menu's PLAY loads for every map.</summary>
+        public const string ControlRoomScene = "CrushHourControlRoom";
+        /// <summary>Set by PLAY before it loads the control room scene: open straight in Planning, with the menu's settings.</summary>
+        static bool skipMenuOnce, launchedFromMenu;
         Transform world;
         Mesh cubeMesh;
         RenderParams[] agentRenderParams;
@@ -226,8 +229,6 @@ namespace CrushHour
         readonly Dictionary<TowerCollapseIncident, float> towerFallTime = new();
         /// <summary>The gas layer is drawn on the ground once someone has noticed the gas.</summary>
         bool gasVisible;
-        /// <summary>Units that have already reported smelling gas.</summary>
-        readonly HashSet<Unit> smeltGas = new();
         readonly List<Unit> units = new();
         readonly List<Puff> smoke = new();
         float smokeBudget, lastSpotFireLog;
@@ -254,8 +255,23 @@ namespace CrushHour
                 cam = go.GetComponent<Camera>();
             }
             cam.farClipPlane = 600f;
-            cameraRig = cam.GetComponent<TopDownCamera>();
-            if (cameraRig == null) cameraRig = cam.gameObject.AddComponent<TopDownCamera>();
+            controlRoom = FindAnyObjectByType<ControlRoom>();
+            if (InControlRoom)
+            {
+                // The top-down rig stays (the game still calls Focus on it) but moves an empty object, not the camera.
+                if (cam.TryGetComponent(out TopDownCamera oldRig)) { oldRig.enabled = false; Destroy(oldRig); }
+                cameraRig = new GameObject("Overview Rig (unused in the control room)").AddComponent<TopDownCamera>();
+                cameraRig.transform.SetParent(transform, false);
+                controlRoom.Build(cam);
+                BindControlRoomPower();
+                controlRoom.onSwitch = BoardSwitch;
+                controlRoom.onStart = StartShow;
+            }
+            else
+            {
+                cameraRig = cam.GetComponent<TopDownCamera>();
+                if (cameraRig == null) cameraRig = cam.gameObject.AddComponent<TopDownCamera>();
+            }
 
             var temp = GameObject.CreatePrimitive(PrimitiveType.Cube);
             cubeMesh = temp.GetComponent<MeshFilter>().sharedMesh;
@@ -277,12 +293,17 @@ namespace CrushHour
             difficulty = (Difficulty)Mathf.Clamp(PlayerPrefs.GetInt(DifficultyPref, (int)Difficulty.Medium), 0, 2);
             LoadMenuPreferences();
             LoadPersonModels();
-            NewGame();
-            OpenMenu();
+            if (skipMenuOnce) menuLaunchedGame = launchedFromMenu;
+            NewGame(playArrivals: skipMenuOnce);
+            if (skipMenuOnce) skipMenuOnce = false;
+            else OpenMenu();
         }
 
         void OnDestroy()
         {
+            if (replayHeatTexture != null) Destroy(replayHeatTexture);
+            EndArrivalCamera();
+            if (controlRoom != null) controlRoom.PowerRestored -= OnControlRoomPowerRestored;
             crowdRenderer?.Dispose();
             DisposeMenuAssets();
         }
@@ -311,13 +332,18 @@ namespace CrushHour
 
         // ================================================================ Setup
 
-        void NewGame()
+        void NewGame(bool playArrivals = true)
         {
+            EndArrivalCamera();
+            arrivalHandoffFade = 0f;
+            welcomeScrollPosition = resultsScrollPosition = Vector2.zero;
             if (world != null) Destroy(world.gameObject);
             if (groundTexture != null) Destroy(groundTexture);
             if (groundMaterial != null) Destroy(groundMaterial);
             crowdRenderer?.Dispose();
             world = new GameObject($"{MapTitle} (generated)").transform;
+            ResetCameraTasks();
+            ResetEvening();
             barrierViews.Clear();
             fireViews.Clear();
             gateViews.Clear();
@@ -325,7 +351,11 @@ namespace CrushHour
             towerViews.Clear();
             towerPivots.Clear();
             towerFallTime.Clear();
-            smeltGas.Clear();
+            festivalLandmarkHeights.Clear();
+            fieldReports.Clear();
+            earlyOrderRegions.Clear();
+            selectedReport = null;
+            gasReportScan = warningPuffTimer = 0f;
             gasVisible = false;
             units.Clear();
             smoke.Clear();
@@ -339,14 +369,18 @@ namespace CrushHour
             seed = Environment.TickCount & int.MaxValue;
             rng = new System.Random(seed);
             venue = new FestivalVenue(selectedMap);
+            EnsureMenuPreviews(venue); // The replay uses this clean floor plan, before any incident changes the venue.
             difficultySettings = DifficultySettings.For(difficulty);
             crowd.agentCount = !menuLaunchedGame && crowdSizeOverride > 0 ? Mathf.Max(100, crowdSizeOverride) : difficultySettings.playerCount;
             crowd.drunkFraction = difficultySettings.drunkFraction;
             sim = new CrowdSimulation(crowd, venue, rng);
             var bounds = new Bounds(new Vector3(W * 0.5f, 1f, H * 0.5f), new Vector3(W, 4f, H));
             crowdRenderer = new CrowdRenderer(sim, cubeMesh, agentRenderParams, personModels, bounds, rng) { ShowMarkers = stateMarkers };
+            // Control room: animated models only on the video wall; the small feeds and the minimap get plain boxes.
+            if (InControlRoom && controlRoom.simpleCrowdOnMonitors)
+                crowdRenderer.SetDualDetail(ControlRoom.CrowdDetailLayer, ControlRoom.CrowdSimpleLayer);
 
-            phase = Phase.Planning;
+            phase = playArrivals ? Phase.Arrivals : Phase.Planning;
             cameraRig.controlsEnabled = true;
             tool = Tool.Command;
             paused = incidentStarted = dragging = false;
@@ -354,6 +388,7 @@ namespace CrushHour
             barriersUsed = lastInjured = lastSmokeInjured = lastAttacks = gatesOpened = 0;
             simAccumulator = evacuationTime = warningTimer = 0f;
             evacuationProgress.Reset(0f);
+            turningPoint = new TurningPointReplay(venue);
             exitSnapshots.Clear();
             exitSampleTimer = 0f;
             warnedIncidents.Clear();
@@ -366,11 +401,21 @@ namespace CrushHour
 
             BuildVenueViews();
             SpawnUnits();
+            BuildLandscape(); // the world around the venue (kept until the map changes)
+            ApplyTimeOfDay(); // day or night for this level (sky, sun/moon, ambient, fog, floodlights)
             regionOrderCooldown = new float[venue.regions.Count];
             cameraRig.Focus(new Vector3(W * 0.5f, 0f, H * 0.45f), 85f);
+            if (InControlRoom)
+            {
+                ResetControlRoomPower();
+                controlRoom.SetupCctv(venue);
+                SetupMinimapMarkers();
+                SetupEvening(); // late arrivals queue at the entrances
+            }
 
-            Log($"{sim.count} people are at {MapTitle}.");
+            Log($"{sim.count} people are at {MapTitle}. {(IsNight ? "It's a night show: the floodlights are on." : "It's a day show.")}");
             Log("Get ready: place your team and barriers, then start the show.");
+            if (playArrivals) BeginArrivalSequence();
         }
 
         void BuildVenueViews()
@@ -408,11 +453,15 @@ namespace CrushHour
             {
                 if (l.solid)
                 {
-                    var block = CreateBlock(l.name, l.rect, l.height, l.color, 0.15f);
+                    var block = TryBuildFestivalLandmark(l, out var festivalView)
+                        ? festivalView : CreateBlock(l.name, l.rect, l.height, l.color, 0.15f);
                     int tower = venue.lightTowers.IndexOf(l);
                     if (tower >= 0) towerViews[tower] = block.transform;
                 }
-                var p = new Vector3(l.rect.center.x, l.height + 0.5f, l.rect.center.y);
+                float labelHeight = l.height + 0.5f;
+                if (selectedMap == VenueMap.SummerFestival && festivalLandmarkHeights.TryGetValue(l, out float visualHeight))
+                    labelHeight = visualHeight + 0.5f;
+                var p = new Vector3(l.rect.center.x, labelHeight, l.rect.center.y);
                 labelPositions[l.name] = labelPositions.TryGetValue(l.name, out var acc) ? (acc.sum + p, acc.n + 1) : (p, 1);
             }
             foreach (var kv in labelPositions) labels.Add((kv.Key.ToUpperInvariant(), kv.Value.sum / kv.Value.n));
@@ -452,7 +501,7 @@ namespace CrushHour
                 var post = new Vector2(region.post.x + 0.5f, region.post.y + 0.5f);
                 var unit = SpawnUnit(Role.Patrolman, n, post, r);
                 unit.homeRegion = r;
-                unit.label = $"Patrol {n + 1}";
+                unit.label = $"{region.Code} Patrol";
                 unit.root.name = unit.label;
                 // Face the middle of the zone; if the post already is the middle, face the middle of the grounds.
                 Vector2 look = region.Center - post;
@@ -468,16 +517,6 @@ namespace CrushHour
                     post = new Vector2(region.post.x + 0.5f, region.post.y + 0.5f);
                 }
                 SpawnUnit(Role.Megaphone, i, post);
-            }
-            for (int i = 0; i < medicUnits; i++)
-            {
-                Vector2 post = i < MedicPosts.Length ? MedicPosts[i] : new Vector2(rng.Next(10, 94) + 0.5f, rng.Next(10, 60) + 0.5f);
-                if (!venue.IsWalkable(FestivalVenue.CellAt(post)))
-                {
-                    var region = venue.regions[i % venue.regions.Count];
-                    post = new Vector2(region.post.x + 0.5f, region.post.y + 0.5f);
-                }
-                SpawnUnit(Role.Medic, i, post);
             }
         }
 
@@ -501,7 +540,7 @@ namespace CrushHour
                 arrow.sharedMaterial = Unlit(zoneColor);
                 arrow.shadowCastingMode = ShadowCastingMode.Off;
             }
-            else if (role == Role.Megaphone)
+            else
             {
                 AddPart(root, new Vector3(0f, 0.9f, 0f), new Vector3(0.6f, 1.8f, 0.6f), PoliceColor);
                 AddPart(root, new Vector3(0f, 1.9f, 0f), new Vector3(0.7f, 0.2f, 0.7f), MegaphoneColor); // cap
@@ -511,11 +550,6 @@ namespace CrushHour
                 line.widthMultiplier = 0.25f;
                 line.enabled = false;
                 unit.wave = wave;
-            }
-            else // Medic
-            {
-                AddPart(root, new Vector3(0f, 0.9f, 0f), new Vector3(0.6f, 1.8f, 0.6f), MedicUniformColor);
-                AddPart(root, new Vector3(0f, 1.9f, 0f), new Vector3(0.7f, 0.2f, 0.7f), MedicColor); // cap
             }
             unit.ring = AddCircle(root.gameObject, RoleRadius(role), RoleColor(role));
             units.Add(unit);
@@ -568,16 +602,13 @@ namespace CrushHour
         }
 
         float RoleRadius(Role role) => role == Role.Megaphone ? crowd.policeAnnounceRadius : crowd.patrolRadius;
-        static Color RoleColor(Role role) => role switch { Role.Megaphone => MegaphoneColor, Role.Medic => MedicColor, _ => PatrolColor };
-        static string RoleName(Role role) => role switch { Role.Megaphone => "Police", Role.Medic => "Medic", _ => "Patrol" };
+        static Color RoleColor(Role role) => role == Role.Megaphone ? MegaphoneColor : PatrolColor;
+        static string RoleName(Role role) => role == Role.Megaphone ? "Police" : "Patrol";
         Color UnitColor(Unit u) => u.homeRegion >= 0 ? venue.regions[u.homeRegion].color : RoleColor(u.role);
 
-        static string RoleDescription(Role role) => role switch
-        {
-            Role.Megaphone => "Megaphone police: once the fire starts, announces it every few seconds to everyone in the big ring and tells them which gates are open.",
-            Role.Medic => "Medic: once the fire starts, walks to the nearest badly hurt person and stabilises them on the spot, saving them from the injured count.",
-            _ => "Zone patrol: panicked people in the ring stop and get calmed down first, then are told which gates are open and leave in orderly, spaced-out queues. Also helps people through panic attacks. Once the fire starts, select them and press an arrow key to send their whole zone out that way.",
-        };
+        static string RoleDescription(Role role) => role == Role.Megaphone
+            ? "Megaphone police: once the fire starts, announces it every few seconds to everyone in the big ring and tells them which gates are open."
+            : "Zone patrol: panicked people in the ring stop and get calmed down first, then are told which gates are open and leave in orderly, spaced-out queues. Also helps people through panic attacks. Once the fire starts, select them and press an arrow key to send their whole zone out that way.";
 
         Material Lit(Color color)
         {
@@ -613,7 +644,13 @@ namespace CrushHour
                 foreach (var action in actions) action();
             }
 
-            HandleKeyboard();
+            if (phase != Phase.Arrivals) HandleKeyboard();
+            if (phase == Phase.Arrivals)
+            {
+                UpdateArrivalSequence();
+                return;
+            }
+            arrivalHandoffFade = Mathf.Max(0f, arrivalHandoffFade - Time.unscaledDeltaTime / ArrivalFadeSeconds);
             HandleMouse();
 
             float simDt = 0f;
@@ -632,9 +669,18 @@ namespace CrushHour
             }
 
             UpdateViews();
+            if (phase == Phase.Results) AdvanceDebriefPlayback(Time.unscaledDeltaTime);
+            UpdateFloodlights();
             UpdateSmoke(paused ? 0f : phase == Phase.Results ? Time.deltaTime : Time.deltaTime * Speeds[speedIndex]);
             crowdRenderer.ShowMarkers = stateMarkers;
+            if (InControlRoom) crowdRenderer.SetViewCamera(controlRoom.OperatorCamera, 0, controlRoom.VenueInView, controlRoom.windowCrowdLod);
             crowdRenderer.Render(paused ? 0f : Mathf.Max(simDt, phase == Phase.Results ? Time.deltaTime : 0f));
+            if (InControlRoom)
+            {
+                controlRoom.lookEnabled = !paused && (phase == Phase.Live || (phase == Phase.Planning && welcomeDismissed));
+                UpdateControlRoomPower();
+                UpdateControlRoomFeeds();
+            }
         }
 
         void Simulate(float dt)
@@ -655,25 +701,28 @@ namespace CrushHour
                 foreach (var incident in startedIncidents) OnIncidentStarted(incident);
                 foreach (var incident in schedule.incidents)
                     if (incident is TowerCollapseIncident tower && tower.Collapsed && !tower.collapseShown) OnTowerCollapsed(tower);
-                CheckGas();
+                CheckGas(dt);
                 CheckWarningSigns();
                 if (fireChanged) OnFireChanged();
             }
 
             venue.UpdateDoorFields(3);
+            if (phase == Phase.Live) UpdateInvestigations(dt);
+            if (incidentStarted && evacuationTime == 0f) turningPoint.Record(0f, sim);
             MoveUnits(dt);
             UpdateEscorts(dt);
+            UpdateCameraTasks(dt);
+            UpdateEvening(dt);
             UpdateDoorClearing(dt);
             sim.Step(dt, venue, incidentStarted);
             sim.ApplyStewards(patrolPositions, dt, incidentStarted, crowd.patrolRadius);
             UpdateThroughput(dt);
-            if (!incidentStarted) return;
-
-            UpdateMegaphones(dt);
-            UpdateMedics(dt);
             for (int r = 0; r < regionOrderCooldown.Length; r++) regionOrderCooldown[r] = Mathf.Max(0f, regionOrderCooldown[r] - dt);
+            if (!incidentStarted) return;
+            UpdateMegaphones(dt);
             bool wasPlaying = !sim.ShowStopped;
             evacuationTime += dt;
+            turningPoint.Record(evacuationTime, sim);
             CheckWarnings(dt);
             if (wasPlaying && sim.ShowStopped)
                 Log("The band has stopped playing. Everyone is starting to realise something is wrong.", Severity.Warning);
@@ -696,9 +745,14 @@ namespace CrushHour
                 if (incident.Started || incident.WarningText == null || warnedIncidents.Contains(incident)) continue;
                 if (incident.TimeToStart > Incident.WarningLead) continue;
                 warnedIncidents.Add(incident);
-                Log(incident.WarningText, Severity.Warning);
-                ShowBanner(incident is FireIncident ? "SMOKE SEEN" : "SOMETHING'S WRONG", incident.WarningText, Severity.Warning);
-                if (incident.WarningCell(venue) is Vector2Int cell) warningMarkers.Add((incident, cell));
+                if (incident.WarningCell(venue) is Vector2Int cell)
+                {
+                    warningMarkers.Add((incident, cell));
+                    OpenReport(incident, cell, incident is FireIncident
+                        ? $"Someone saw smoke near {incident.SiteName}. Can you check?"
+                        : $"Crew heard creaking near {incident.SiteName}. Please check the rigging.");
+                    if (incident is TowerCollapseIncident tower) HingeTower(tower);
+                }
             }
             warningMarkers.RemoveAll(m => m.incident.Started);
         }
@@ -728,7 +782,7 @@ namespace CrushHour
             difficulty = d;
             PlayerPrefs.SetInt(DifficultyPref, (int)d);
             PlayerPrefs.Save();
-            deferred.Add(NewGame);
+            deferred.Add(() => NewGame(playArrivals: false));
         }
 
         string DifficultyLabel => $"{difficultySettings.Name} (score \u00d7{difficultySettings.scoreMultiplier:0.#})";
@@ -740,6 +794,8 @@ namespace CrushHour
             welcomeDismissed = true;
             // A random round for the chosen difficulty: disasters, blocked exits, chained tower collapses.
             if (schedule.incidents.Count == 0) RoundGenerator.Build(difficultySettings, venue, rng, schedule);
+            PlanCameraTasks(); // control room only: lost child / fight to find on the cameras
+            PlanEvening();     // control room only: the evening's phases and moments (moves the disasters into their phase)
             Log($"{MapTitle} is open ({difficultySettings.Name}). Stay sharp...");
         }
 
@@ -760,39 +816,12 @@ namespace CrushHour
             var severity = incident.StartsEvacuation ? Severity.Danger : Severity.Warning;
             Log(incident.LogText, severity);
             ShowBanner(incident.Headline, incident.Advice, severity);
+            if (InControlRoom) controlRoom.OnIncident(RegionOf(incident));
             var focus = incident.FocusCell;
             cameraRig.Focus(new Vector3(focus.x, 0f, focus.y));
         }
 
         // ---------------------------------------------------------------- Gas leak
-
-        /// <summary>
-        /// Every step while Live: a gas leak nobody knows about is given away by the first cough or by a patrolman or
-        /// police officer getting gas in their ring ("Food Court patrol smells gas!"; each unit reports once).
-        /// </summary>
-        void CheckGas()
-        {
-            if (!venue.HasGas) return;
-            // The leak to report: the first one nobody has noticed yet, otherwise any that's still leaking gas.
-            GasLeakIncident leak = null;
-            foreach (var incident in schedule.incidents)
-                if (incident is GasLeakIncident g && g.Started && !g.Ignited && (leak == null || (leak.Detected && !g.Detected))) leak = g;
-            if (leak == null) return;
-
-            foreach (var u in units)
-            {
-                if (smeltGas.Contains(u) || !GasLeakIncident.Smells(venue, u.position, RoleRadius(u.role))) continue;
-                smeltGas.Add(u);
-                string who = u.homeRegion >= 0 ? $"{venue.regions[u.homeRegion].name} patrol" : u.Name;
-                Log($"{who} smells gas!", Severity.Danger);
-                DetectGas(leak, $"the {who}");
-            }
-            if (!leak.Detected && sim.CoughingCount > 0)
-            {
-                Log($"People are coughing near {leak.SiteName}. There's gas in the air!", Severity.Danger);
-                DetectGas(leak, "coughing people");
-            }
-        }
 
         /// <summary>The leak has been noticed: show the gas, raise the alarm (if nothing else has), banner and camera.</summary>
         void DetectGas(GasLeakIncident leak, string by)
@@ -808,6 +837,7 @@ namespace CrushHour
             }
             Log(leak.LogText, Severity.Danger);
             ShowBanner(leak.Headline, leak.Advice, Severity.Danger);
+            if (InControlRoom) controlRoom.OnIncident(RegionOf(leak));
             cameraRig.Focus(new Vector3(leak.FocusCell.x, 0f, leak.FocusCell.y));
         }
 
@@ -834,9 +864,11 @@ namespace CrushHour
         {
             foreach (var incident in schedule.incidents)
             {
-                if (incident is not TowerCollapseIncident t || !t.Started || !towerPivots.TryGetValue(t.towerIndex, out var pivot)) continue;
+                if (incident is not TowerCollapseIncident t || !towerPivots.TryGetValue(t.towerIndex, out var pivot)) continue;
                 float angle;
-                if (!t.Collapsed)
+                if (!t.Started)
+                    angle = 2f + 1.5f * Mathf.Sin(t.TimeToStart * 4f);
+                else if (!t.Collapsed)
                     angle = Mathf.Sin(t.Age * 7f) * (1.5f + 6f * t.SwayProgress) + 4f * t.SwayProgress; // leaning further each swing
                 else
                 {
@@ -921,13 +953,23 @@ namespace CrushHour
         void UpdateSmoke(float dt)
         {
             if (dt <= 0f) return;
+            if (phase == Phase.Live && warningMarkers.Count > 0)
+            {
+                warningPuffTimer -= dt;
+                if (warningPuffTimer <= 0f)
+                {
+                    warningPuffTimer = 0.6f;
+                    foreach (var (incident, cell) in warningMarkers)
+                        if (incident is FireIncident) SpawnPuff(FestivalVenue.Index(cell.x, cell.y));
+                }
+            }
             if (venue.fireCells.Count > 0)
             {
                 smokeBudget += dt * Mathf.Min(45f, 3f + venue.fireCells.Count * 0.25f);
                 while (smokeBudget >= 1f)
                 {
                     smokeBudget -= 1f;
-                    SpawnPuff();
+                    SpawnPuff(venue.fireCells[UnityEngine.Random.Range(0, venue.fireCells.Count)]);
                 }
             }
             foreach (var puff in smoke)
@@ -946,7 +988,7 @@ namespace CrushHour
             }
         }
 
-        void SpawnPuff()
+        void SpawnPuff(int cell)
         {
             Puff puff = null;
             foreach (var p in smoke)
@@ -968,7 +1010,6 @@ namespace CrushHour
                 puff = new Puff { transform = go.transform };
                 smoke.Add(puff);
             }
-            int cell = venue.fireCells[UnityEngine.Random.Range(0, venue.fireCells.Count)];
             var c = FestivalVenue.CellCenter(cell);
             puff.transform.localPosition = new Vector3(c.x + UnityEngine.Random.Range(-0.4f, 0.4f), venue.blockHeight[cell] + 1.6f, c.y + UnityEngine.Random.Range(-0.4f, 0.4f));
             puff.velocity = Wind + new Vector3(UnityEngine.Random.Range(-0.3f, 0.3f), UnityEngine.Random.Range(1.2f, 2.2f), UnityEngine.Random.Range(-0.3f, 0.3f));
@@ -1033,6 +1074,8 @@ namespace CrushHour
         void SetPatrolZone(Unit u, int zone)
         {
             u.homeRegion = zone;
+            u.label = $"{venue.regions[zone].Code} Patrol";
+            if (u.root != null) u.root.name = u.label;
             var color = venue.regions[zone].color;
             if (u.cap != null) u.cap.sharedMaterial = Lit(color);
             if (u.arrow != null) u.arrow.sharedMaterial = Unlit(color);
@@ -1114,6 +1157,11 @@ namespace CrushHour
 
             if (block.reason == BlockDoorIncident.Reasons[0])
             {
+                if (TryBuildFestivalTruckBlocker(root, length))
+                {
+                    blockerViews[door] = root.gameObject;
+                    return;
+                }
                 // Delivery truck, just outside, across the whole door.
                 var body = new Color(0.92f, 0.92f, 0.88f);
                 var cab = new Color(0.85f, 0.2f, 0.15f);
@@ -1394,6 +1442,9 @@ namespace CrushHour
         void EndGame()
         {
             phase = Phase.Results;
+            turningPoint.Finish(evacuationTime, sim);
+            StartDebriefPlayback();
+            FinishControlRoomPower();
             CancelDrag();
             finalSafe = sim.SafeCount;
             finalInjured = sim.InjuredCount;
@@ -1401,6 +1452,8 @@ namespace CrushHour
             finalDrunkInside = sim.DrunkInsideCount;
             finalAttacks = sim.PanicAttacksTotal;
             finalScore = difficultySettings.Score(finalSafe, finalInjured, finalTrapped, finalDrunkInside, finalAttacks, evacuationTime, evacuationTimeLimit);
+            CloseEvening();
+            finalScore += CameraTaskScore + MomentScore; // control room camera tasks and evening moments (already × difficulty and combo)
 
             int drunkTotal = 0;
             for (int i = 0; i < sim.count; i++)
@@ -1453,18 +1506,22 @@ namespace CrushHour
 
         int FreeGateCrews => Mathf.Max(0, difficultySettings.gateCrews - GateCrewsInUse);
 
-        /// <summary>Opens or closes a gate. Opening needs a free gate crew (the difficulty has only a few), so the player has to choose.</summary>
-        void ToggleGate(Gate gate)
+        /// <summary>
+        /// Opens or closes a gate. Opening needs a free gate crew (the difficulty has only a few), so the player has to
+        /// choose. False when refused (no free crew).
+        /// </summary>
+        bool ToggleGate(Gate gate)
         {
             if (!gate.open && FreeGateCrews <= 0)
             {
                 Log($"No free gate crew for {gate.name}. All {difficultySettings.gateCrews} crews are on other gates: close one first.", Severity.Warning);
                 ShowBanner("NO FREE GATE CREW", $"You have {difficultySettings.gateCrews} gate crews. Close a gate to free one.", Severity.Warning);
-                return;
+                return false;
             }
             gate.open = !gate.open;
             if (gate.open) gatesOpened++;
             Log(gate.open ? $"Opening {gate.name}... ({FreeGateCrews} gate crew{(FreeGateCrews == 1 ? "" : "s")} free)" : $"Closing {gate.name}...");
+            return true;
         }
 
         Unit SelectedPatrol() =>
@@ -1478,16 +1535,18 @@ namespace CrushHour
             _ => new Vector2(u.facing.y, -u.facing.x),
         };
 
+        bool ZoneAlerted(int region) => incidentStarted || earlyOrderRegions.Contains(region);
+
         bool CanOrderZone(Unit u) =>
-            phase == Phase.Live && incidentStarted && u.homeRegion >= 0 && regionOrderCooldown[u.homeRegion] <= 0f;
+            phase == Phase.Live && u.homeRegion >= 0 && ZoneAlerted(u.homeRegion) && regionOrderCooldown[u.homeRegion] <= 0f;
 
         /// <summary>The patrol orders everyone in its zone out through the open door that best matches <paramref name="side"/>.</summary>
         void OrderZone(Unit u, OrderSide side)
         {
             if (u.homeRegion < 0) return;
-            if (!incidentStarted)
+            if (!ZoneAlerted(u.homeRegion))
             {
-                Log("Zone orders become available once the fire starts.");
+                Log("Confirm the report in this zone to authorize an early evacuation.");
                 return;
             }
             if (!CanOrderZone(u)) return; // still on cooldown
@@ -1498,9 +1557,9 @@ namespace CrushHour
             u.orderDoor = door;
             UpdateOrderArrow(u);
             if (door >= 0)
-                Log($"{region.name} patrol: evacuating via {venue.doors[door].name} ({people} people, {side.ToString().ToLowerInvariant()})", Severity.Good);
+                Log($"{region.Label} patrol: evacuating via {venue.doors[door].name} ({people} people, {side.ToString().ToLowerInvariant()})", Severity.Good);
             else
-                Log($"{region.name} patrol: no open exit they can reach. {people} people told to get out anyway.", Severity.Warning);
+                Log($"{region.Label} patrol: no open exit they can reach. {people} people told to get out anyway.", Severity.Warning);
         }
 
         /// <summary>Big ground arrow from the patrolman to the door of their last zone order; hidden while that door is shut.</summary>
@@ -1672,6 +1731,14 @@ namespace CrushHour
 
         void HandleKeyboard()
         {
+            // Control room: look around (cursor locked) unless a menu or card needs the mouse.
+            if (InControlRoom)
+            {
+                controlRoom.lookEnabled = !paused && (phase == Phase.Live || (phase == Phase.Planning && welcomeDismissed));
+                UpdateRadio();                   // hold V: the radio wheels (they take the mouse while open)
+                // (the room reads its pointer in its LateUpdate; we use the results here)
+            }
+            bool digitsForTools = !(InControlRoom && controlRoom.PointerOnWall);   // on the video wall, digits pick cameras
             var keyboard = Keyboard.current;
             // While a zone patrol is selected the arrow keys give orders, so they stop panning the camera.
             cameraRig.arrowKeysPan = SelectedPatrol() == null;
@@ -1682,26 +1749,32 @@ namespace CrushHour
                 if (keyboard.escapeKey.wasPressedThisFrame) MenuBack();
                 return;
             }
-            if (keyboard.rKey.wasPressedThisFrame)
+            if (keyboard.rKey.wasPressedThisFrame && !(InControlRoom && controlRoom.Focused))   // in focus, R resets the camera (PTZ)
             {
-                NewGame();
+                if (phase == Phase.Results) RetryCurrentLevel();
+                else NewGame();
                 return;
             }
             if (keyboard.hKey.wasPressedThisFrame) heatmap = !heatmap;
             if (keyboard.mKey.wasPressedThisFrame) stateMarkers = !stateMarkers;
             if (keyboard.lKey.wasPressedThisFrame) showLegend = !showLegend;
-            if (keyboard.uKey.wasPressedThisFrame) hudHidden = !hudHidden;
+            if (keyboard.uKey.wasPressedThisFrame)
+            {
+                if (InControlRoom) controlRoomTopBar = !controlRoomTopBar;
+                else hudHidden = !hudHidden;
+            }
             if (keyboard.gKey.wasPressedThisFrame) showRegions = !showRegions;
             if (phase == Phase.Results) return;
             if (keyboard.spaceKey.wasPressedThisFrame) paused = !paused;
+            HandleReportKeys(keyboard);
             if (keyboard.tabKey.wasPressedThisFrame) speedIndex = (speedIndex + 1) % Speeds.Length;
-            if (keyboard.digit1Key.wasPressedThisFrame) SetTool(Tool.Command);
-            if (keyboard.digit2Key.wasPressedThisFrame) SetTool(Tool.Barrier);
+            if (digitsForTools && keyboard.digit1Key.wasPressedThisFrame) SetTool(Tool.Command);
+            if (digitsForTools && keyboard.digit2Key.wasPressedThisFrame) SetTool(Tool.Barrier);
             if (keyboard.enterKey.wasPressedThisFrame || keyboard.numpadEnterKey.wasPressedThisFrame) StartShow();
             if (keyboard.f1Key.wasPressedThisFrame) SetDifficulty(Difficulty.Easy);
             if (keyboard.f2Key.wasPressedThisFrame) SetDifficulty(Difficulty.Medium);
             if (keyboard.f3Key.wasPressedThisFrame) SetDifficulty(Difficulty.Hard);
-            if (keyboard.escapeKey.wasPressedThisFrame)
+            if (keyboard.escapeKey.wasPressedThisFrame && !(InControlRoom && (controlRoom.Focused || controlRoom.EscapeTakenByRoom || radioTookEscape)))
             {
                 if (selectedUnit < 0 && phase == Phase.Planning) OpenMenu(); // back to the start menu
                 else selectedUnit = -1;
@@ -1720,18 +1793,40 @@ namespace CrushHour
         void HandleMouse()
         {
             var mouse = Mouse.current;
-            if (mouse == null || phase == Phase.Results || phase == Phase.Menu)
+            if (mouse == null || phase == Phase.Results || phase == Phase.Menu || (InControlRoom && (!controlRoom.PointerActive || radioBusy)))
             {
                 CancelDrag();
                 return;
             }
-            Vector2 screen = mouse.position.ReadValue();
-            bool overGui = IsOverGui(screen);
+            Vector2 screen;
+            bool overGui, leftPressed, leftReleased, rightPressed;
+            if (InControlRoom)
+            {
+                // Through the screens: the crosshair (free look) or the cursor (focus). Left click = click,
+                // Shift + left click = the old right click (remove a barrier, turn a patrol); right mouse is zoom / leave focus.
+                screen = controlRoom.PointerScreen;
+                overGui = controlRoom.Focused && IsOverGui(screen);
+                bool shift = Keyboard.current != null && Keyboard.current.shiftKey.isPressed;
+                bool click = controlRoom.LeftClick && !controlRoom.ClickTakenByRoom;
+                leftPressed = click && !shift;
+                rightPressed = click && shift;
+                leftReleased = mouse.leftButton.wasReleasedThisFrame || (!mouse.leftButton.isPressed && dragging);
+            }
+            else
+            {
+                screen = mouse.position.ReadValue();
+                overGui = IsOverGui(screen);
+                leftPressed = mouse.leftButton.wasPressedThisFrame;
+                leftReleased = mouse.leftButton.wasReleasedThisFrame;
+                rightPressed = mouse.rightButton.wasPressedThisFrame;
+            }
             bool onGround = TryGetCellUnderMouse(screen, out int cell, out Vector2 ground);
+            if (InControlRoom && controlRoom.ShowDebug)
+                controlRoom.debugGame = $"tool {tool}  phase {phase}  on ground {onGround}  cell {cell}  left pressed {leftPressed}  selected {selectedUnit}";
 
             if (tool == Tool.Barrier)
             {
-                if (mouse.leftButton.wasPressedThisFrame && !overGui && onGround)
+                if (leftPressed && !overGui && onGround)
                 {
                     dragging = true;
                     dragStartCell = cell;
@@ -1746,18 +1841,18 @@ namespace CrushHour
                         dragLine.SetPosition(0, new Vector3(a.x, 0.6f, a.y));
                         dragLine.SetPosition(1, new Vector3(b.x, 0.6f, b.y));
                     }
-                    if (mouse.leftButton.wasReleasedThisFrame)
+                    if (leftReleased)
                     {
                         if (onGround) PlaceBarrierLine(dragStartCell, cell);
                         CancelDrag();
                     }
                 }
-                if (mouse.rightButton.wasPressedThisFrame && !overGui && onGround) RemoveBarrier(cell);
+                if (rightPressed && !overGui && onGround) RemoveBarrier(cell);
             }
             else
             {
-                if (mouse.leftButton.wasPressedThisFrame && !overGui && onGround) CommandClick(ground, cell);
-                if (mouse.rightButton.wasPressedThisFrame && !overGui)
+                if (leftPressed && !overGui && onGround && !CameraTaskClick(ground)) CommandClick(ground, cell);
+                if (rightPressed && !overGui)
                 {
                     // Right-click turns a selected patrol to look at that spot (it sets Front/Back/Left/Right); otherwise it deselects.
                     var patrol = SelectedPatrol();
@@ -1777,7 +1872,12 @@ namespace CrushHour
         {
             cell = -1;
             ground = default;
-            var ray = cam.ScreenPointToRay(screen);
+            Ray ray;
+            if (InControlRoom)
+            {
+                if (!controlRoom.TryGroundRay(screen, out ray)) return false;   // through the screen under the pointer
+            }
+            else ray = cam.ScreenPointToRay(screen);
             if (ray.direction.y > -1e-4f) return false;
             Vector3 hit = ray.origin + ray.direction * (-ray.origin.y / ray.direction.y);
             ground = new Vector2(hit.x, hit.z);
@@ -1856,7 +1956,7 @@ namespace CrushHour
                 groundPixels[i] = venue.cells[i] switch
                 {
                     CellType.Outside => Asphalt,
-                    CellType.Open => Color.Lerp(heatmap ? PressureColor(sim.pressure[i]) : MapFloorColor(i), SmokeShade, venue.smoke[i] * 0.6f),
+                    CellType.Open => Color.Lerp(heatmap && phase != Phase.Arrivals ? PressureColor(sim.pressure[i]) : MapFloorColor(i), SmokeShade, venue.smoke[i] * 0.6f),
                     CellType.Fire => Scorched,
                     _ => Blocked,
                 };
@@ -1865,10 +1965,10 @@ namespace CrushHour
             {
                 // Yellow-green haze where the gas is.
                 for (int i = 0; i < groundPixels.Length; i++)
-                    if (venue.gas[i] > GasLeakIncident.DetectLevel && venue.cells[i] != CellType.Outside)
+                    if (venue.cells[i] != CellType.Outside && KnownGasAt(i))
                         groundPixels[i] = Color.Lerp(groundPixels[i], GasColor, Mathf.Min(0.75f, 0.2f + venue.gas[i] * 0.6f));
             }
-            if (showRegions) DrawRegionOutlines();
+            if (showRegions && phase != Phase.Arrivals) DrawRegionOutlines();
             groundTexture.SetPixels32(groundPixels);
             groundTexture.Apply(false);
         }
@@ -1876,7 +1976,6 @@ namespace CrushHour
         Color MapFloorColor(int cell)
         {
             if (venue.map == VenueMap.CityStadium) return new Color(0.43f, 0.46f, 0.49f);
-            if (venue.map == VenueMap.DerbyStadium) return new Color(0.5f, 0.42f, 0.38f);
             if (venue.map == VenueMap.MetroConcourse)
                 return ((cell % W / 4 + cell / W / 4) & 1) == 0 ? new Color(0.55f, 0.58f, 0.61f) : new Color(0.49f, 0.52f, 0.56f);
             return Grass;
@@ -1989,9 +2088,28 @@ namespace CrushHour
                 DrawMenu();
                 return;
             }
+            if (phase == Phase.Arrivals)
+            {
+                DrawArrivalSequence();
+                return;
+            }
             if (Event.current.type == EventType.Layout) orderPanelUnit = SelectedPatrol() != null ? selectedUnit : -1;
             if (Event.current.type == EventType.Repaint && !paused) feedClock += Time.unscaledDeltaTime * (phase == Phase.Live ? Speeds[speedIndex] : 1f);
 
+            if (InControlRoom)
+            {
+                // First person: the log, the team and the clock are on room objects (CrushHourGame.ControlRoom.cs);
+                // the top strip only on U. Banner, hover, radio and the briefing/debrief cards draw over the room.
+                if (controlRoomTopBar) DrawTopBar();
+                DrawBanner();
+                DrawFieldReports();
+                DrawHoverInfo();   // next to the crosshair / cursor when it's on a screen
+                DrawRadio();
+                if (phase == Phase.Planning && !welcomeDismissed) DrawWelcome();
+                if (phase == Phase.Results) DrawResults();
+                DrawArrivalFade(arrivalHandoffFade);
+                return;
+            }
             DrawWorldLabels();
             DrawTopBar();
             if (!hudHidden)
@@ -2005,9 +2123,11 @@ namespace CrushHour
             DrawViewToggles();
             if (!hudHidden) DrawLegend();
             DrawBanner();
+            DrawFieldReports();
             DrawHoverInfo();
             if (phase == Phase.Planning && !welcomeDismissed) DrawWelcome();
             if (phase == Phase.Results) DrawResults();
+            DrawArrivalFade(arrivalHandoffFade);
         }
 
         // ---------------------------------------------------------------- Textures
@@ -2218,7 +2338,7 @@ namespace CrushHour
             mutedStyle = Txt(fontBody, 13, InkSoft, wrap: true);
             smallStyle = Txt(fontBody, 12, InkFaint, clip: true);
             stepTitleStyle = Txt(fontHeavy, 18, Ink);
-            resultValueStyle = Txt(fontBold, 17, Ink, TextAnchor.UpperRight);
+            resultValueStyle = Txt(fontBold, 17, Ink, TextAnchor.UpperRight, wrap: true);
             starsCaptionStyle = Txt(fontBold, 14, InkSoft, TextAnchor.UpperCenter);
             headerStyle = Txt(fontBold, 14, InkSoft);
             titleStyle = Txt(fontHeavy, 30, Ink);
@@ -2515,7 +2635,6 @@ namespace CrushHour
             EscortPhase.Escorting => "ESCORTING",
             EscortPhase.Returning => "RETURNING",
             _ => u.clearingDoor >= 0 ? "CLEARING EXIT"
-                : u.role == Role.Medic && u.treating >= 0 && u.path.Count == 0 ? "TREATING"
                 : u.path.Count > 0 ? "MOVING"
                 : u.role == Role.Megaphone && incidentStarted ? "ANNOUNCING"
                 : null, // in position: nothing to say
@@ -2524,18 +2643,17 @@ namespace CrushHour
         void DrawTeamPanel()
         {
             const float width = 252, rowHeight = 27, groupHeight = 28;
-            float height = 24 + (showTeam ? 3 * groupHeight + units.Count * rowHeight + 8 : 6);
+            float height = 24 + (showTeam ? 2 * groupHeight + units.Count * rowHeight + 8 : 6);
             var rect = Panel(new Rect(14, TopBarHeight + 16, width, height));
             if (SectionHeader(rect, "01 — YOUR TEAM", units.Count.ToString(), showTeam)) deferred.Add(() => showTeam = !showTeam);
             if (!showTeam) return;
 
             // Grouped: the zone patrols first (numbered by zone), then the police.
             float y = rect.y + 24;
-            foreach (var role in new[] { Role.Patrolman, Role.Megaphone, Role.Medic })
+            foreach (var role in new[] { Role.Patrolman, Role.Megaphone })
             {
                 var caption = new Rect(rect.x + 10, y + 8, width - 20, 17);
-                string groupLabel = role switch { Role.Patrolman => "ZONE PATROLS", Role.Megaphone => "MEGAPHONE POLICE", _ => "MEDICS" };
-                GUI.Label(caption, groupLabel, groupStyle);
+                GUI.Label(caption, role == Role.Patrolman ? "ZONE PATROLS" : "MEGAPHONE POLICE", groupStyle);
                 Fill(new Rect(caption.x, caption.yMax + 1, caption.width, 2), Ink);
                 y += groupHeight;
                 for (int i = 0; i < units.Count; i++)
@@ -2548,13 +2666,13 @@ namespace CrushHour
                     if (selected) DrawSlab(row, Red, 12);
                     if (GUI.Button(row, GUIContent.none, selected ? GUIStyle.none : hoverStyle)) SelectUnit(i, true);
                     var ink = selected ? Color.white : Ink;
-                    string number = u.role switch { Role.Patrolman => $"P{u.number}", Role.Megaphone => $"M{u.number}", _ => $"D{u.number}" };
+                    string number = u.role == Role.Patrolman ? $"P{u.number}" : $"M{u.number}";
                     Label(new Rect(row.x + 6, row.y, 24, rowHeight), number, rowNumberStyle, ink);
                     Fill(new Rect(row.x + 30, row.y + 5, 2, rowHeight - 10), selected ? new Color(1f, 1f, 1f, 0.75f) : Ink);
                     Swatch(new Rect(row.x + 39, row.y + 9, 9, 9), UnitColor(u));
                     string status = UnitStatus(u);
                     float statusWidth = status != null ? TextWidth(status, rowStatusStyle) + 6 : 0;
-                    Label(new Rect(row.x + 55, row.y, row.width - 55 - 22 - statusWidth, rowHeight), zone ? venue.regions[u.homeRegion].name : u.Name, rowNameStyle, ink);
+                    Label(new Rect(row.x + 55, row.y, row.width - 55 - 22 - statusWidth, rowHeight), zone ? venue.regions[u.homeRegion].Label : u.Name, rowNameStyle, ink);
                     if (status != null)
                         Label(new Rect(row.x, row.y, row.width - 22, rowHeight), status, rowStatusStyle,
                             selected ? Color.white : status == "CLEARING EXIT" ? Red : InkSoft);
@@ -2746,10 +2864,10 @@ namespace CrushHour
 
             const float width = 372, height = 232, bh = 50, gap = 6;
             var rect = Panel(new Rect(vw * 0.5f - width * 0.5f, vh - 14 - ToolbarHeight - 36 - height, width, height));
-            Tab(rect.x, rect.y, $"{u.homeRegion + 1:00} — EVACUATE {region.name.ToUpperInvariant()}", Yellow, Ink, Ink);
+            Tab(rect.x, rect.y, $"{region.Code} — EVACUATE {region.name.ToUpperInvariant()}", Yellow, Ink, Ink);
             Label(new Rect(rect.x, rect.y, rect.width - 12, 24), $"{sim.CountInRegion(u.homeRegion, venue)} PEOPLE", headerRightStyle, Ink);
             float cooldown = regionOrderCooldown.Length > u.homeRegion ? regionOrderCooldown[u.homeRegion] : 0f;
-            string status = !incidentStarted ? "Orders unlock once a disaster starts."
+            string status = !ZoneAlerted(u.homeRegion) ? "Confirm this zone's warning to give an early order."
                 : cooldown > 0f ? $"Order given. Next one in {Mathf.CeilToInt(cooldown)} s."
                 : "Send the whole zone out: arrow keys or the buttons. Right-click the map to turn the patrol.";
             Label(new Rect(rect.x + 12, rect.y + 28, rect.width - 24, 18), status, smallStyle, InkSoft);
@@ -3002,8 +3120,9 @@ namespace CrushHour
         {
             var mouse = Mouse.current;
             if (mouse == null || phase == Phase.Results || phase == Phase.Menu) return;
-            Vector2 screen = mouse.position.ReadValue();
-            if (IsOverGui(screen) || !TryGetCellUnderMouse(screen, out int cell, out Vector2 ground)) return;
+            if (InControlRoom && (!controlRoom.PointerActive || radioBusy)) return;
+            Vector2 screen = InControlRoom ? controlRoom.PointerScreen : mouse.position.ReadValue();
+            if (((!InControlRoom || controlRoom.Focused) && IsOverGui(screen)) || !TryGetCellUnderMouse(screen, out int cell, out Vector2 ground)) return;
 
             string text;
             int hovered = NearestUnit(ground, 1.5f);
@@ -3038,14 +3157,14 @@ namespace CrushHour
                     CellType.Open => $"{sim.density[cell]:0.0} people per m²   pressure {sim.pressure[cell]:0.0}" +
                                      (sim.pressure[cell] > crowd.crushThreshold * 0.8f ? $"  <color=#{Hex(Red)}><b>CRUSH RISK</b></color>" : "") +
                                      (venue.smoke[cell] > 0.1f ? $"\nSmoke {venue.smoke[cell] * 100f:0}%" + (venue.smoke[cell] > crowd.smokeHarmLevel ? $" <color=#{Hex(Red)}><b>TOXIC</b></color>" : "") : "") +
-                                     (gasVisible && venue.gas[cell] > GasLeakIncident.DetectLevel ? $"\nGas {venue.gas[cell] * 100f:0}%" + (venue.gas[cell] > crowd.gasHarmLevel ? $" <color=#{Hex(Red)}><b>POISONOUS</b></color>" : "") : ""),
+                                     (KnownGasAt(cell) ? $"\nGas {venue.gas[cell] * 100f:0}%" + (venue.gas[cell] > crowd.gasHarmLevel ? $" <color=#{Hex(Red)}><b>POISONOUS</b></color>" : "") : ""),
                     CellType.Fire => "Fire",
                     CellType.Barrier => "Barrier (right-click with the Barrier tool to remove)",
                     CellType.Outside => "Outside: safe",
                     _ => venue.DescribeLocation(cell),
                 };
                 var region = venue.RegionAt(cell);
-                if (region != null) text += $"\n<color=#{Hex(Color.Lerp(region.color, Ink, 0.4f))}><b>Zone: {region.name}</b></color>";
+                if (region != null) text += $"\n<color=#{Hex(Color.Lerp(region.color, Ink, 0.4f))}><b>Zone: {region.Label}</b></color>";
                 if (selectedUnit >= 0 && tool == Tool.Command && venue.cells[cell] == CellType.Open)
                     text += $"\nClick to send {units[selectedUnit].Name} here.";
             }
@@ -3061,11 +3180,30 @@ namespace CrushHour
 
         // ---------------------------------------------------------------- Briefing and results cards
 
+        Vector2 welcomeScrollPosition, resultsScrollPosition;
+
+        Rect BriefingCardRect(float preferredWidth, float preferredHeight)
+        {
+            float width = Mathf.Min(preferredWidth, vw - 32f);
+            float top = TopBarHeight + 16f;
+            float height = Mathf.Min(preferredHeight, vh - top - 16f);
+            return new Rect((vw - width) * 0.5f, top + (vh - top - 16f - height) * 0.5f, width, height);
+        }
+
+        void RetryCurrentLevel()
+        {
+            speedIndex = 0;
+            NewGame(); // Keep the selected map and difficulty; rebuild the round in Planning.
+        }
+
         void DrawWelcome()
         {
-            var rect = Panel(new Rect(vw * 0.5f - 300, vh * 0.5f - 250, 600, 500));
+            var rect = Panel(BriefingCardRect(640f, 700f));
             Tab(rect.x, rect.y, "00 — BRIEFING", Yellow, Ink, Ink);
-            GUILayout.BeginArea(new Rect(rect.x + 28, rect.y + 38, rect.width - 56, rect.height - 56));
+            var footer = new Rect(rect.x + 28, rect.yMax - 74f, rect.width - 56, 46f);
+            var body = new Rect(rect.x + 28, rect.y + 38, rect.width - 56, footer.y - rect.y - 54f);
+            GUILayout.BeginArea(body);
+            welcomeScrollPosition = GUILayout.BeginScrollView(welcomeScrollPosition, false, false);
             GUILayout.Label("WELCOME, SAFETY COMMANDER", titleStyle);
             GUILayout.Space(2);
             GUILayout.Label($"{sim.count} people are at {MapTitle}. Soon something will go wrong: a fire, a falling light tower, a gas leak, a blocked exit... " +
@@ -3073,16 +3211,20 @@ namespace CrushHour
             GUILayout.Space(4);
             GUILayout.Label($"Difficulty: <b>{DifficultyLabel}</b>. Esc (with nobody selected) goes back to the menu.", mutedStyle);
             GUILayout.Space(10);
-            WelcomeStep("1", "PLAN", $"You have {units.FindAll(x => x.role == Role.Patrolman).Count} patrols for {venue.regions.Count} zones, plus {megaphoneOfficers} megaphone police and {medicUnits} medics. They start at the busiest zones: move them by clicking them, then the map. A patrol looks after the zone it stands in. Medics automatically go to anyone badly hurt once the incident starts. Draw barriers to steer the crowd.");
-            WelcomeStep("2", "REACT", $"Watch for warning signs (smoke, a creaking tower). You have {difficultySettings.gateCrews} gate crews, so only {difficultySettings.gateCrews} emergency gates can be open at once: pick them, and watch the people per minute at each exit. Select a patrol and press an arrow key to send its zone out that way.");
+            WelcomeStep("1", "PLAN", $"You have {units.FindAll(x => x.role == Role.Patrolman).Count} patrols for {venue.regions.Count} zones, plus {megaphoneOfficers} megaphone police. They start at the busiest zones: move them by clicking them, then the map. A patrol looks after the zone it stands in. Draw barriers to steer the crowd.");
+            WelcomeStep("2", "REACT", $"Field reports carry the first signs of trouble. Press J to inspect the area or K to send an officer. You have {difficultySettings.gateCrews} gate crews. Watch the people per minute at each exit, then select a patrol and press an arrow key to direct its zone.");
             WelcomeStep("3", "KEEP THEM CALM", "Panicked crowds push and crush, and too much panic causes panic attacks. Put patrols where queues form: they line people up with room to breathe.");
-            GUILayout.FlexibleSpace();
-            GUILayout.BeginHorizontal();
-            GUILayout.Label("Camera: WASD, scroll to zoom, Q/E to rotate. U hides the HUD.", smallStyle);
-            GUILayout.FlexibleSpace();
-            if (GUILayout.Button("LET'S GO", goodButtonStyle, GUILayout.Width(170), GUILayout.Height(46))) deferred.Add(() => welcomeDismissed = true);
-            GUILayout.EndHorizontal();
+            if (InControlRoom && powerOutagesEnabled)
+                WelcomeStep("4", "RESTORE POWER", "During an emergency the breaker may trip. Press C to stand, walk to the rear service door, press E to open it, then hold E at the outside panel to raise the breaker. The radio stays on battery; existing evacuation orders keep running.");
+            GUILayout.EndScrollView();
             GUILayout.EndArea();
+
+            Fill(new Rect(footer.x, footer.y - 12f, footer.width, 1f), MenuRule);
+            GUI.Label(new Rect(footer.x, footer.y + 3f, footer.width - 190f, footer.height),
+                InControlRoom ? "C: stand/sit · WASD: move · E: interact · V: radio · Space: pause" :
+                "Camera: WASD, scroll to zoom, Q/E to rotate. U hides the HUD.", mutedStyle);
+            if (GUI.Button(new Rect(footer.xMax - 170f, footer.y, 170f, footer.height), "LET'S GO", goodButtonStyle))
+                deferred.Add(() => welcomeDismissed = true);
         }
 
         void WelcomeStep(string number, string title, string text)
@@ -3102,9 +3244,12 @@ namespace CrushHour
 
         void DrawResults()
         {
-            var rect = Panel(new Rect(vw * 0.5f - 260, vh * 0.5f - 256, 520, 512));
+            var rect = Panel(BriefingCardRect(990f, 770f));
             Tab(rect.x, rect.y, "RESULTS — DEBRIEF", Yellow, Ink, Ink);
-            GUILayout.BeginArea(new Rect(rect.x + 28, rect.y + 36, rect.width - 56, rect.height - 54));
+            var footer = new Rect(rect.x + 28, rect.yMax - 126f, rect.width - 56, 98f);
+            var body = new Rect(rect.x + 28, rect.y + 36f, rect.width - 56, footer.y - rect.y - 52f);
+            GUILayout.BeginArea(body);
+            resultsScrollPosition = GUILayout.BeginScrollView(resultsScrollPosition, false, false);
             GUILayout.Label(resultTitle.ToUpperInvariant(), bigTitleStyle);
             GUILayout.Space(4);
 
@@ -3114,35 +3259,49 @@ namespace CrushHour
             GUILayout.Label($"{MapTitle.ToUpperInvariant()}  |  {stars}/3 STARS  |  BEST {MapProgress.GetStars(selectedMap, difficultySettings.difficulty)}/3", starsCaptionStyle);
             GUILayout.Space(8);
 
+            bool sideBySide = body.width >= 780f;
+            if (sideBySide) GUILayout.BeginHorizontal();
+            GUILayout.BeginVertical(sideBySide ? GUILayout.Width(body.width * 0.49f) : GUILayout.ExpandWidth(true));
+            DrawDebriefReplay();
+            GUILayout.EndVertical();
+            GUILayout.Space(sideBySide ? 24f : 12f);
+            GUILayout.BeginVertical(GUILayout.ExpandWidth(true));
+            GUILayout.Label("ROUND TOTALS", headerStyle);
             ResultRow("Safe", $"{finalSafe} / {sim.count}  ({finalSafe * 100f / sim.count:0}%)", ExitGreen);
             ResultRow("Injured", finalInjured == 0 ? "0" : $"{finalInjured}  ({sim.InjuredByCrush} crushed, {sim.InjuredByFire} burnt, {sim.InjuredBySmoke} smoke, {sim.InjuredByGas} gas)", finalInjured > 0 ? Red : Ink);
             if (sim.InjuredByCollapse > 0) ResultRow("Crushed by collapse", sim.InjuredByCollapse.ToString(), Red);
             ResultRow("Panic attacks", finalAttacks.ToString(), finalAttacks > 0 ? PanicInk : Ink);
             ResultRow("Still inside", finalTrapped.ToString(), finalTrapped > 0 ? WarningColor : Ink);
             ResultRow("Drunk left inside", finalDrunkInside == 0 ? "0" : $"{finalDrunkInside}  (-{finalDrunkInside * 50} points)", finalDrunkInside > 0 ? PanicInk : Ink);
+            if (EveningOn)
+            {
+                ResultRow("Evening", EveningGrades, Ink);
+                ResultRow("Moments", MomentSummary, momentScore >= 0 ? ExitGreen : WarningColor);
+            }
+            else if (CameraTasksCounted > 0) ResultRow("Camera tasks", CameraTaskSummary, CameraTasksSolved == CameraTasksCounted ? ExitGreen : WarningColor);
             ResultRow("Evacuation time", FormatTime(evacuationTime), Ink);
             ResultRow("Difficulty", DifficultyLabel, Ink);
             ResultRow("Score", finalScore.ToString(), Red);
             GUILayout.Space(8);
             GUILayout.Label(resultTip, mutedStyle);
-            GUILayout.FlexibleSpace();
-            if (GUILayout.Button("PLAY AGAIN  [R]", goodButtonStyle, GUILayout.Height(46))) deferred.Add(NewGame);
-            if (GUILayout.Button("MAIN MENU", buttonStyle, GUILayout.Height(34)))
-                deferred.Add(() =>
-                {
-                    NewGame();
-                    OpenMenu();
-                });
+            GUILayout.EndVertical();
+            if (sideBySide) GUILayout.EndHorizontal();
+            GUILayout.EndScrollView();
             GUILayout.EndArea();
+
+            Fill(new Rect(footer.x, footer.y - 12f, footer.width, 1f), MenuRule);
+            if (GUI.Button(new Rect(footer.x, footer.y, footer.width, 46f), "RETRY CURRENT LEVEL  [R]", goodButtonStyle))
+                deferred.Add(RetryCurrentLevel);
+            if (GUI.Button(new Rect(footer.x, footer.y + 56f, footer.width, 42f), "SELECT NEW LEVEL", navyButtonStyle))
+                deferred.Add(SelectNewLevelFromResults);
         }
 
         void ResultRow(string caption, string value, Color color)
         {
             GUILayout.BeginHorizontal();
-            GUILayout.Label(caption, labelStyle, GUILayout.Width(170));
-            GUILayout.FlexibleSpace();
+            GUILayout.Label(caption, labelStyle, GUILayout.Width(154));
             SetTextColor(resultValueStyle, color);
-            GUILayout.Label(value, resultValueStyle);
+            GUILayout.Label(value, resultValueStyle, GUILayout.MinWidth(0), GUILayout.ExpandWidth(true));
             GUILayout.EndHorizontal();
             Fill(GUILayoutUtility.GetRect(10, 1, GUILayout.ExpandWidth(true)), new Color(Ink.r, Ink.g, Ink.b, 0.15f));
         }
