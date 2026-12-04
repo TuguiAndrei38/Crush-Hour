@@ -17,7 +17,7 @@ namespace CrushHour
         /// <summary>Menu (start menu, CrushHourGame.Menu.cs) → Planning → Live → Results.</summary>
         enum Phase { Menu, Arrivals, Planning, Live, Results }
         enum Tool { Command, Barrier }
-        enum Role { Patrolman, Megaphone }
+        enum Role { Patrolman, Megaphone, Medic }
         enum Severity { Info, Good, Warning, Danger }
         /// <summary>Escorting a drunk person: walking to them, walking them to a door, walking back to the post.</summary>
         enum EscortPhase { None, Fetching, Escorting, Returning }
@@ -25,7 +25,7 @@ namespace CrushHour
         enum OrderSide { Front, Back, Left, Right }
 
         /// <summary>A zone patrolman or police officer the player can send around.</summary>
-        class Unit
+        partial class Unit
         {
             public Role role;
             public int number;
