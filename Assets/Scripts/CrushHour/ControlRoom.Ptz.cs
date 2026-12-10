@@ -120,6 +120,7 @@ namespace CrushHour
             if (feeds.Count == 0) return;
             float dt = Time.unscaledDeltaTime, now = Time.unscaledTime;
             var focusedFeed = FocusedFeed();
+            MeasurePtzMotion(focusedFeed, dt);
             foreach (var feed in feeds)
             {
                 feed.live = feed == focusedFeed;
@@ -165,6 +166,28 @@ namespace CrushHour
                 SetLayerBit(wallCamera, TaskMarkerLayer, wallMarkers);
                 if (source.live || source.resetting) wallCaptionTick = -1;
             }
+        }
+
+        // The motor sound (ControlRoom.Atmosphere.cs) follows how fast the focused camera turns and zooms.
+        Feed motorFeed;
+        float motorPan, motorPitch, motorFov;
+
+        void MeasurePtzMotion(Feed feed, float dt)
+        {
+            if (feed == null || feed != motorFeed)
+            {
+                ptzSpeed = 0f;
+                motorFeed = feed;
+                if (feed == null) return;
+            }
+            else
+            {
+                float moved = Mathf.Abs(feed.pan - motorPan) + Mathf.Abs(feed.pitch - motorPitch) + Mathf.Abs(feed.fov - motorFov) * 2f;
+                ptzSpeed = Mathf.Lerp(ptzSpeed, moved / Mathf.Max(dt, 0.001f), Mathf.Min(1f, dt * 12f));
+            }
+            motorPan = feed.pan;
+            motorPitch = feed.pitch;
+            motorFov = feed.fov;
         }
 
         void ApplyPtz(Feed feed)

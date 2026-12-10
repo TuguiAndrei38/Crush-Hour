@@ -54,6 +54,7 @@ namespace CrushHour
             bannerStart = Time.unscaledTime;
             bannerUntil = bannerStart + seconds;
             nextWallRender = 0f;
+            if (!PowerOut) PlayRoomSound("Sfx/wall_banner", 0.4f, 0f);
         }
 
         void UpdateWallBanner(float now)

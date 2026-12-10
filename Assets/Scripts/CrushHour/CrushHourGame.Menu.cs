@@ -40,6 +40,7 @@ namespace CrushHour
             cameraSensitivity = Mathf.Clamp(PlayerPrefs.GetFloat(OptionsPref + "CameraSensitivity", 1f), 0.5f, 2f);
             cameraRig.inputSensitivity = cameraSensitivity;
             timeOfDayChoice = Mathf.Clamp(PlayerPrefs.GetInt(TimeOfDayPref, 0), 0, 2);
+            SoundBank.LoadVolumes();
         }
 
         void SaveMenuPreferences()
@@ -49,6 +50,7 @@ namespace CrushHour
             PlayerPrefs.SetInt(OptionsPref + "StateMarkers", stateMarkers ? 1 : 0);
             PlayerPrefs.SetFloat(OptionsPref + "CameraSensitivity", cameraSensitivity);
             PlayerPrefs.SetInt(TimeOfDayPref, timeOfDayChoice);
+            SoundBank.SaveVolumes();
             PlayerPrefs.Save();
             menuOptionsDirty = false;
         }
@@ -57,7 +59,7 @@ namespace CrushHour
         {
             phase = Phase.Menu;
             menuPage = MenuPage.Home;
-            paused = false;
+            paused = pauseMenu = false;
             selectedUnit = -1;
             cameraRig.controlsEnabled = false;
             CancelDrag();
@@ -220,12 +222,12 @@ namespace CrushHour
             if (DrawHomeCommand(new Rect(48, 664, 674, 80), "02", "OPTIONS", false))
                 deferred.Add(() => menuPage = MenuPage.Options);
             MenuFill(new Rect(48, 754, 674, 2), MenuInk);
-            if (DrawHomeCommand(new Rect(48, 766, 674, 76), "03", "QUIT", false))
+            if (DrawHomeCommand(new Rect(48, 766, 674, 76), "03", "QUIT", false, MenuBackSound))
                 deferred.Add(QuitFromMenu);
             MenuFill(new Rect(48, 858, 1504, 2), MenuInk);
         }
 
-        bool DrawHomeCommand(Rect rect, string index, string label, bool primary)
+        bool DrawHomeCommand(Rect rect, string index, string label, bool primary, string sound = MenuSelectSound)
         {
             bool hovered = rect.Contains(Event.current.mousePosition);
             if (primary) MenuSlant(rect, hovered ? MenuHoverRed : MenuRed);
@@ -234,7 +236,7 @@ namespace CrushHour
             GUI.Label(new Rect(rect.x + 5, rect.y, 78, rect.height), index, primary ? menuWhiteIndexStyle : menuIndexStyle);
             MenuFill(new Rect(rect.x + 87, rect.y + 18, 2, rect.height - 36), divider);
             GUI.Label(new Rect(rect.x + 116, rect.y - 1, rect.width - 145, rect.height), label, primary ? menuHomeWhiteStyle : menuHomeActionStyle);
-            return GUI.Button(rect, GUIContent.none, GUIStyle.none);
+            return MenuButtonSound(rect, hovered, GUI.Button(rect, GUIContent.none, GUIStyle.none), sound);
         }
 
         void DrawMapMenu()
@@ -267,7 +269,7 @@ namespace CrushHour
                     GUI.Label(new Rect(dx, card.y + 356, 142, 26), ((Difficulty)d).ToString().ToUpperInvariant(), menuCenteredStyle);
                     DrawMenuStars(new Rect(dx, card.y + 382, 142, 33), MapProgress.GetStars(map.Id, (Difficulty)d), 26);
                 }
-                if (OperationsButton(new Rect(card.x + 24, card.y + 426, 432, 36), selected ? "VENUE SELECTED" : "SELECT VENUE", selected))
+                if (OperationsButton(new Rect(card.x + 24, card.y + 426, 432, 36), selected ? "VENUE SELECTED" : "SELECT VENUE", selected, MenuToggleSound))
                 {
                     VenueMap chosen = map.Id;
                     deferred.Add(() => selectedMap = chosen);
@@ -304,7 +306,7 @@ namespace CrushHour
                     $"{settings.patrolCount} patrols  /  {settings.gateCrews} gate crews\n{settings.disasterCount} disaster{(settings.disasterCount == 1 ? "" : "s")}  /  up to {settings.maxBlockedDoors} blocked exit{(settings.maxBlockedDoors == 1 ? "" : "s")}\n{settings.drunkFraction * 100f:0}% drunk  /  score x{settings.scoreMultiplier:0.#}", menuBodyStyle);
                 DrawMenuStars(new Rect(card.x + 24, card.y + 343, 432, 36), MapProgress.GetStars(selectedMap, level), 31);
                 GUI.Label(new Rect(card.x + 24, card.y + 387, 432, 27), $"BEST SCORE  {MapProgress.GetBestScore(selectedMap, level):N0}", menuCenteredStyle);
-                if (OperationsButton(new Rect(card.x + 24, card.y + 426, 432, 36), selected ? "DIFFICULTY SELECTED" : "SELECT " + level.ToString().ToUpperInvariant(), selected))
+                if (OperationsButton(new Rect(card.x + 24, card.y + 426, 432, 36), selected ? "DIFFICULTY SELECTED" : "SELECT " + level.ToString().ToUpperInvariant(), selected, MenuToggleSound))
                 {
                     Difficulty chosen = level;
                     deferred.Add(() => difficulty = chosen);
@@ -312,7 +314,7 @@ namespace CrushHour
             }
             GUI.Label(new Rect(315, 752, 710, 82),
                 DifficultySettings.StarSummary, menuSmallStyle);
-            if (OperationsButton(new Rect(1072, 754, 480, 66), "START  /  " + difficulty.ToString().ToUpperInvariant() + "  >", true))
+            if (OperationsButton(new Rect(1072, 754, 480, 66), "START  /  " + difficulty.ToString().ToUpperInvariant() + "  >", true, MenuStartSound))
                 deferred.Add(PlayFromMenu);
             DrawMenuBackButton();
         }
@@ -320,42 +322,53 @@ namespace CrushHour
         void DrawOptionsMenu()
         {
             GUI.Label(new Rect(48, 100, 1450, 84), "COMMAND PREFERENCES", menuTitleStyle);
-            GUI.Label(new Rect(51, 184, 1450, 35), "Adjust your view and camera controls. Preferences are saved automatically.", menuBodyStyle);
+            GUI.Label(new Rect(51, 184, 1450, 35), "Adjust your view, camera controls and sound. Preferences are saved automatically.", menuBodyStyle);
             DrawMenuDossier(new Rect(240, 236, 1120, 576), false);
-            DrawMenuOption(258, "Zone boundaries", "Show the areas assigned to each patrol.", showRegions,
+            DrawMenuOption(246, "Zone boundaries", "Show the areas assigned to each patrol.", showRegions,
                 () => { showRegions = !showRegions; SaveMenuPreferences(); });
-            DrawMenuOption(350, "Pressure map", "Colour the ground where the crowd is under pressure.", heatmap,
+            DrawMenuOption(328, "Pressure map", "Colour the ground where the crowd is under pressure.", heatmap,
                 () => { heatmap = !heatmap; SaveMenuPreferences(); });
-            DrawMenuOption(442, "Crowd state markers", "Show coloured tiles for panic, injury and escort needs.", stateMarkers,
+            DrawMenuOption(410, "Crowd state markers", "Show coloured tiles for panic, injury and escort needs.", stateMarkers,
                 () => { stateMarkers = !stateMarkers; SaveMenuPreferences(); });
             // Time of day: cycles Random -> Day -> Night; applied at once (the crowd behind the menu shows it) and to every new level.
-            DrawMenuChoice(534, "Time of day", "Random picks day or night every time a level starts.", TimeOfDayLabel(timeOfDayChoice),
+            DrawMenuChoice(492, "Time of day", "Random picks day or night every time a level starts.", TimeOfDayLabel(timeOfDayChoice),
                 () => { timeOfDayChoice = (timeOfDayChoice + 1) % 3; SaveMenuPreferences(); ApplyTimeOfDay(); });
-            MenuFill(new Rect(276, 628, 1048, 1), MenuRule);
-            GUI.Label(new Rect(280, 650, 520, 47), "CAMERA SENSITIVITY", menuCardTitleStyle);
-            GUI.Label(new Rect(281, 704, 520, 35), "Pan, rotate, drag and zoom speed.", menuSmallStyle);
-            var previous = GUI.color;
-            GUI.color = MenuInk;
-            float adjusted = GUI.HorizontalSlider(new Rect(865, 691, 350, 32), cameraSensitivity, 0.5f, 2f, menuSliderStyle, menuThumbStyle);
-            GUI.color = previous;
+            MenuFill(new Rect(276, 582, 1048, 1), MenuRule);
+            float adjusted = DrawMenuSlider(594, "Camera sensitivity", "Pan, rotate, drag and zoom speed.", cameraSensitivity, 0.5f, 2f, $"{cameraSensitivity:0.0}x");
             if (!Mathf.Approximately(adjusted, cameraSensitivity))
             {
                 cameraSensitivity = adjusted;
                 cameraRig.inputSensitivity = cameraSensitivity;
                 menuOptionsDirty = true;
             }
-            GUI.Label(new Rect(1240, 667, 94, 50), $"{cameraSensitivity:0.0}x", menuCardTitleStyle);
+            float music = DrawMenuSlider(666, "Music volume", "Menu music and the bands on stage.", SoundBank.MusicVolume, 0f, 1f, $"{Mathf.RoundToInt(SoundBank.MusicVolume * 100f)}%");
+            if (!Mathf.Approximately(music, SoundBank.MusicVolume)) { SoundBank.MusicVolume = music; menuOptionsDirty = true; }
+            float effects = DrawMenuSlider(738, "Sound effects", "Crowd, alarms, radio, clicks.", SoundBank.SfxVolume, 0f, 1f, $"{Mathf.RoundToInt(SoundBank.SfxVolume * 100f)}%");
+            if (!Mathf.Approximately(effects, SoundBank.SfxVolume)) { SoundBank.SfxVolume = effects; menuOptionsDirty = true; }
             if (menuOptionsDirty && (Event.current.rawType == EventType.MouseUp || Event.current.rawType == EventType.KeyUp))
                 deferred.Add(SaveMenuPreferences);
             DrawMenuBackButton();
             GUI.Label(new Rect(315, 843, 1150, 40), "Preferences apply immediately and remain saved for your next session.", menuSmallStyle);
         }
 
+        /// <summary>A slider row of the Options page (title, hint, slider, value); returns the slider's value.</summary>
+        float DrawMenuSlider(float y, string title, string hint, float value, float min, float max, string valueText)
+        {
+            GUI.Label(new Rect(280, y, 520, 40), title.ToUpperInvariant(), menuCardTitleStyle);
+            GUI.Label(new Rect(281, y + 36, 560, 30), hint, menuSmallStyle);
+            var previous = GUI.color;
+            GUI.color = MenuInk;
+            float adjusted = GUI.HorizontalSlider(new Rect(865, y + 18, 350, 32), value, min, max, menuSliderStyle, menuThumbStyle);
+            GUI.color = previous;
+            GUI.Label(new Rect(1240, y + 2, 94, 50), valueText, menuCardTitleStyle);
+            return adjusted;
+        }
+
         void DrawMenuOption(float y, string title, string description, bool enabled, System.Action toggle)
         {
             GUI.Label(new Rect(280, y, 790, 46), title.ToUpperInvariant(), menuCardTitleStyle);
-            GUI.Label(new Rect(281, y + 51, 790, 37), description, menuSmallStyle);
-            if (OperationsButton(new Rect(1145, y + 12, 178, 58), enabled ? "ON" : "OFF", enabled))
+            GUI.Label(new Rect(281, y + 44, 790, 34), description, menuSmallStyle);
+            if (OperationsButton(new Rect(1145, y + 10, 178, 58), enabled ? "ON" : "OFF", enabled, MenuToggleSound))
                 deferred.Add(toggle);
         }
 
@@ -363,14 +376,14 @@ namespace CrushHour
         void DrawMenuChoice(float y, string title, string description, string value, System.Action next)
         {
             GUI.Label(new Rect(280, y, 790, 46), title.ToUpperInvariant(), menuCardTitleStyle);
-            GUI.Label(new Rect(281, y + 51, 790, 37), description, menuSmallStyle);
-            if (OperationsButton(new Rect(1145, y + 12, 178, 58), value, true))
+            GUI.Label(new Rect(281, y + 44, 790, 34), description, menuSmallStyle);
+            if (OperationsButton(new Rect(1145, y + 10, 178, 58), value, true, MenuToggleSound))
                 deferred.Add(next);
         }
 
         void DrawMenuBackButton()
         {
-            if (OperationsButton(new Rect(48, 837, 222, 44), "<  BACK  [ESC]")) deferred.Add(MenuBack);
+            if (OperationsButton(new Rect(48, 837, 222, 44), "<  BACK  [ESC]", false, MenuBackSound)) deferred.Add(MenuBack);
         }
 
         void DrawMenuDossier(Rect rect, bool selected)
@@ -381,7 +394,7 @@ namespace CrushHour
             if (selected) MenuFill(new Rect(rect.x, rect.y, rect.width, 5), MenuRed);
         }
 
-        bool OperationsButton(Rect rect, string label, bool primary = false)
+        bool OperationsButton(Rect rect, string label, bool primary = false, string sound = MenuSelectSound)
         {
             bool hovered = rect.Contains(Event.current.mousePosition);
             if (primary)
@@ -392,7 +405,7 @@ namespace CrushHour
                 MenuBorder(rect, MenuInk, hovered ? 2f : 1.5f);
             }
             GUI.Label(new Rect(rect.x + 7, rect.y, rect.width - 22, rect.height), label, primary ? menuWhiteButtonStyle : menuButtonLabelStyle);
-            return GUI.Button(rect, GUIContent.none, GUIStyle.none);
+            return MenuButtonSound(rect, hovered, GUI.Button(rect, GUIContent.none, GUIStyle.none), sound);
         }
 
         void MenuSlant(Rect rect, Color color)

@@ -24,6 +24,7 @@ namespace CrushHour
         Material breakerLamp;
         AudioSource breakerAudio;
         AudioClip breakerClick;
+        float stepDistance, chairRolled;
         Vector3 parkedSeat = EyePos;
         bool serviceDoorOpen;
         float serviceDoorAngle, breakerProgress, breakerAngle;
@@ -70,16 +71,9 @@ namespace CrushHour
             powerGuideLight.shadows = LightShadows.None;
             powerGuideLight.cullingMask = 1 << RoomLayer;
             powerGuideLight.gameObject.layer = RoomLayer;
-            breakerAudio = area.gameObject.AddComponent<AudioSource>();
-            breakerAudio.playOnAwake = false;
-            breakerAudio.spatialBlend = 0f;
-            breakerAudio.volume = 0.35f;
-            const int rate = 22050, samples = 1800;
-            var audio = new float[samples];
-            for (int i = 0; i < samples; i++)
-                audio[i] = Mathf.Sin(i * 0.79f) * Mathf.Exp(-i / 170f) * 0.7f;
-            breakerClick = AudioClip.Create("Breaker switch click", samples, 1, rate, false);
-            breakerClick.SetData(audio, 0);
+            breakerAudio = SoundBank.NewSource(area.gameObject);
+            breakerAudio.volume = 1f;
+            breakerClick = SoundBank.Get("Sfx/breaker");
         }
 
         Material PowerMaterial(string name, Color color)
@@ -118,6 +112,17 @@ namespace CrushHour
             breakerProgress = 0f;
             if (breakerLamp != null) breakerLamp.color = PowerOut ? new Color(0.65f, 0.07f, 0.03f) : new Color(0.1f, 0.55f, 0.2f);
             if (changed) ApplyElectricalPowerState(!outOfPower);
+            if (changed && outOfPower)
+            {
+                // The breaker trips: a thump, then everything electric goes quiet.
+                PlayRoomSound("Sfx/power_cut", 0.8f);
+                PlayRoomSound("Sfx/breaker", 0.6f);
+            }
+            else if (changed)
+            {
+                PlayRoomSound("Sfx/screens_on", 0.45f, 0.05f);   // monitors and the wall come back on
+                PlayRoomSound("Sfx/glitch", 0.3f, 0.05f);
+            }
         }
 
         public void ResetPowerTraversal()
@@ -148,9 +153,9 @@ namespace CrushHour
             if (!canLook || radioOpen || keyboard == null) { breakerProgress = 0f; return; }
             if (keyboard.cKey.wasPressedThisFrame)
             {
-                if (!OnFoot) { parkedSeat = seat; OnFoot = true; }
+                if (!OnFoot) { parkedSeat = seat; OnFoot = true; PlayChairCreak(0.6f); }
                 else if (Vector2.Distance(new Vector2(seat.x, seat.z), new Vector2(parkedSeat.x, parkedSeat.z)) < 1.3f)
-                { OnFoot = false; seat = parkedSeat; }
+                { OnFoot = false; seat = parkedSeat; PlayChairCreak(0.6f); }
             }
             seat.y = Mathf.MoveTowards(seat.y, OnFoot ? StandingEye : EyePos.y, Time.unscaledDeltaTime * 3f);
             if (!OnFoot) return;
@@ -161,10 +166,14 @@ namespace CrushHour
             var forward = new Vector3(Mathf.Sin(a), 0f, Mathf.Cos(a));
             var right = new Vector3(forward.z, 0f, -forward.x);
             var move = (forward * input.y + right * input.x).normalized * walkingSpeed * Mathf.Min(Time.unscaledDeltaTime, 0.05f);
+            var before = seat;
             var next = seat + new Vector3(move.x, 0f, 0f);
             if (PowerRouteWalkable(next)) seat = next;
             next = seat + new Vector3(0f, 0f, move.z);
             if (PowerRouteWalkable(next)) seat = next;
+            // A footstep every 0.65 m actually walked.
+            stepDistance += Vector3.Distance(before, seat);
+            if (stepDistance >= 0.65f) { stepDistance = 0f; PlayRoomSound("Sfx/step", 0.45f, 0.08f); }
         }
 
         internal bool PowerRouteWalkable(Vector3 point)
@@ -207,7 +216,7 @@ namespace CrushHour
                     if (breakerProgress >= 1f)
                     {
                         SetPowerOut(false);
-                        if (breakerAudio != null) breakerAudio.PlayOneShot(breakerClick);
+                        SoundBank.Play(breakerAudio, breakerClick, 0.8f);
                         PowerRestored?.Invoke();
                     }
                     return;
@@ -222,7 +231,7 @@ namespace CrushHour
                     : "E — Open service door";
                 if (keyboard != null && keyboard.eKey.wasPressedThisFrame &&
                     (!serviceDoorOpen || clearOfDoor))
-                { serviceDoorOpen = !serviceDoorOpen; if (breakerAudio != null) breakerAudio.PlayOneShot(breakerClick); }
+                { serviceDoorOpen = !serviceDoorOpen; PlayRoomSound("Sfx/door", 0.7f, 0.05f); }
             }
             breakerProgress = 0f;
         }
@@ -252,7 +261,7 @@ namespace CrushHour
         void DisposePowerArea()
         {
             foreach (var material in powerMaterials) if (material != null) Destroy(material);
-            if (breakerClick != null) Destroy(breakerClick);
+            // breakerClick is a Resources asset (SoundBank): not ours to destroy.
         }
     }
 }

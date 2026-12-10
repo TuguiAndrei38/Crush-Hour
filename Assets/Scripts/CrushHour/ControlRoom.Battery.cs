@@ -182,7 +182,7 @@ namespace CrushHour
                 {
                     RadioDocked = !RadioDocked;
                     if (dockedWalkie != null) dockedWalkie.gameObject.SetActive(RadioDocked);
-                    if (breakerAudio != null && breakerClick != null) breakerAudio.PlayOneShot(breakerClick, 0.6f);
+                    PlayRoomSound("Sfx/board_cover", 0.6f);
                     DockChanged?.Invoke(RadioDocked);
                 }
                 return;
@@ -196,7 +196,7 @@ namespace CrushHour
                 if (pressed)
                 {
                     SparesOnShelf--;
-                    if (breakerAudio != null && breakerClick != null) breakerAudio.PlayOneShot(breakerClick, 0.6f);
+                    PlayRoomSound("Sfx/board_switch", 0.6f);
                     SpareTaken?.Invoke();
                 }
             }

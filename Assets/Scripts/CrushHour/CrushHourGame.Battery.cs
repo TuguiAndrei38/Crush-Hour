@@ -52,8 +52,13 @@ namespace CrushHour
             {
                 Log("Radio battery low (25%): orders may come through late or get lost. Charge it on the dock right of the board.", Severity.Warning);
                 controlRoom.WallBanner("RADIO BATTERY LOW", new Color(1f, 0.8f, 0.2f), 2.5f);
+                controlRoom.PlayRoomSound("Sfx/battery_low", 0.5f);
             };
-            radioBattery.OnCritical += () => Log("Radio battery critical (10%): weak signal, only half the orders get through.", Severity.Danger);
+            radioBattery.OnCritical += () =>
+            {
+                Log("Radio battery critical (10%): weak signal, only half the orders get through.", Severity.Danger);
+                controlRoom.PlayRoomSound("Sfx/battery_low", 0.7f);
+            };
             radioBattery.OnEmpty += () =>
             {
                 ShowBanner("RADIO DEAD", "Put it on the charger right of the board (E), or swap in a spare battery from the shelf at the back (C to stand up).", Severity.Danger);
@@ -221,46 +226,18 @@ namespace CrushHour
         void EnsureStaticLoop()
         {
             if (staticLoop != null) return;
-            staticLoop = cam.gameObject.AddComponent<AudioSource>();
-            staticLoop.playOnAwake = false;
-            staticLoop.loop = true;
-            staticLoop.spatialBlend = 0f;
-            staticLoop.volume = 0.12f;
-            const int rate = 22050;
-            var data = new float[rate];
-            var r = new System.Random(11);
-            float smooth = 0f;
-            for (int i = 0; i < data.Length; i++)
-            {
-                smooth = Mathf.Lerp(smooth, (float)r.NextDouble() * 2f - 1f, 0.6f);
-                float crackle = r.NextDouble() < 0.002 ? 0.9f : 0f;
-                data[i] = smooth * 0.6f + crackle;
-            }
-            staticClip = AudioClip.Create("Radio hiss", data.Length, 1, rate, false);
-            staticClip.SetData(data, 0);
+            staticLoop = SoundBank.NewSource(cam.gameObject, loop: true);
+            staticLoop.volume = 0.12f * SoundBank.SfxVolume;
+            staticClip = SoundBank.Get("Sfx/radio_hiss_loop");
             staticLoop.clip = staticClip;
         }
 
         /// <summary>A longer burst of static (late or lost orders, a dead radio).</summary>
         void PlayLongStatic(float volume)
         {
-            if (longStaticClip == null)
-            {
-                const int rate = 22050;
-                int length = rate * 6 / 10;
-                var data = new float[length];
-                var r = new System.Random(5);
-                for (int i = 0; i < length; i++)
-                {
-                    float t = i / (float)length;
-                    float envelope = Mathf.Min(1f, t * 12f) * (1f - t);
-                    data[i] = ((float)r.NextDouble() * 2f - 1f) * envelope * 0.8f;
-                }
-                longStaticClip = AudioClip.Create("Radio static (long)", length, 1, rate, false);
-                longStaticClip.SetData(data, 0);
-            }
-            PlayRadioClick();   // makes sure the radio's AudioSource exists
-            radioAudio.PlayOneShot(longStaticClip, volume);
+            if (longStaticClip == null) longStaticClip = SoundBank.Get("Sfx/radio_static_long");
+            PlayRadioClick();
+            SoundBank.Play(radioAudio, longStaticClip, volume * 0.6f);
         }
     }
 }

@@ -162,6 +162,7 @@ namespace CrushHour
             LayoutCaption(wallTitle, wallCamera, Vector2.zero, 0.09f);
             LayoutWallEvening();
             if (announce) switchTime = Time.unscaledTime;
+            if (announce && lookEnabled) PlayRoomSound("Sfx/glitch", 0.35f, 0.06f);
             wallCaptionTick = -1;
             wallTitle.text = $"CAM {region + 1:00} – {feeds[region].zoneUpper}";
             nextWallRender = 0f;
@@ -174,12 +175,14 @@ namespace CrushHour
             if (feeds.Count == 0 || wallTitle == null) return;
             WallAuto = true;
             switchTime = Time.unscaledTime;
+            PlayRoomSound("Sfx/glitch", 0.35f, 0.06f);
             wallTitle.text = $"AUTO – CAM {WallRegion + 1:00} {feeds[WallRegion].zoneUpper}";
         }
 
         /// <summary>The game reports a new (known) incident in this zone: AUTO switches the wall to it.</summary>
         public void OnIncident(int region)
         {
+            if (!PowerOut) PlayRoomSound("Sfx/monitor_alert", 0.55f);   // the zone's desk monitor starts flashing
             if (WallAuto && region >= 0 && region < feeds.Count) SelectWall(region, false);
         }
 
@@ -189,6 +192,7 @@ namespace CrushHour
             string where = region >= 0 && region < feeds.Count ? $"  (CAM {region + 1:00})" : "";
             warningText = $"<color=#ffc400>WARNING: {text}{where}</color>";
             warningUntil = Time.unscaledTime + warningTime;
+            if (!PowerOut) PlayRoomSound("Sfx/monitor_alert", 0.3f, 0f);
         }
 
         int wallCaptionTick = -1;

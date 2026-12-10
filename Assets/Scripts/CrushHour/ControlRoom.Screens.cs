@@ -291,6 +291,7 @@ namespace CrushHour
             focusPos = screen.center + screen.normal * distance;
             focusRot = Quaternion.LookRotation(-screen.normal, screen.up);
             FocusedScreen = screen;
+            if (!Focused) PlayRoomSound("Sfx/focus_in", 0.45f);
             Focused = true;
         }
 
@@ -314,6 +315,7 @@ namespace CrushHour
         public void ExitFocus()
         {
             rightHeld = false;
+            if (Focused && !PowerOut) PlayRoomSound("Sfx/focus_out", 0.4f);
             Focused = false;
             FocusedScreen = null;
         }

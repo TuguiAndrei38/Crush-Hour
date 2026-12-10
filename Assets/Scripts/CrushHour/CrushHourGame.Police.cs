@@ -154,6 +154,7 @@ namespace CrushHour
                         }
                         u.duty = PoliceDuty.Walking;
                         u.announceTimer = 0f;
+                        PlaySfx("Sfx/police_siren", 0.3f, 0f);
                         Log($"{Callsign(u)} is in through the main entrance, heading for {region.Code}.", Severity.Info);
                         break;
                     case PoliceDuty.Walking:

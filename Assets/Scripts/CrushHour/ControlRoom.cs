@@ -324,6 +324,9 @@ namespace CrushHour
                 var right = new Vector3(forward.z, 0f, -forward.x);
                 var move = (forward * input.y + right * input.x).normalized * chairSpeed * Time.unscaledDeltaTime;
                 seat += move;
+                // The chair's wheels and joints creak now and then as it rolls.
+                chairRolled += move.magnitude;
+                if (chairRolled > 1.1f) { chairRolled = 0f; PlayChairCreak(0.3f); }
             }
             seat.x = Mathf.Clamp(seat.x, -2.6f, 2.6f);
             float zMin = 3.05f + 0.46f + Mathf.Max(0f, Mathf.Abs(seat.x) - 0.86f) * Mathf.Tan(30f * Mathf.Deg2Rad);

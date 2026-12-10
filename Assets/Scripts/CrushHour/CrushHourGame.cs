@@ -394,7 +394,7 @@ namespace CrushHour
             phase = playArrivals ? Phase.Arrivals : Phase.Planning;
             cameraRig.controlsEnabled = true;
             tool = Tool.Command;
-            paused = incidentStarted = dragging = false;
+            paused = incidentStarted = dragging = pauseMenu = false;
             selectedUnit = -1;
             barriersUsed = lastInjured = lastSmokeInjured = lastAttacks = gatesOpened = 0;
             simAccumulator = evacuationTime = warningTimer = 0f;
@@ -659,6 +659,7 @@ namespace CrushHour
                 foreach (var action in actions) action();
             }
 
+            UpdateAudio();
             if (phase != Phase.Arrivals) HandleKeyboard();
             if (phase == Phase.Arrivals)
             {
@@ -857,6 +858,8 @@ namespace CrushHour
             }
             Log(leak.LogText, Severity.Danger);
             ShowBanner(leak.Headline, leak.Advice, Severity.Danger);
+            PlaySfx("Sfx/gas_hiss", 0.45f, 0f);
+            PlaySfx("Sfx/cough", 0.35f, 0.1f);
             if (InControlRoom) controlRoom.OnIncident(RegionOf(leak));
             cameraRig.Focus(new Vector3(leak.FocusCell.x, 0f, leak.FocusCell.y));
         }
@@ -905,6 +908,7 @@ namespace CrushHour
         {
             t.collapseShown = true;
             towerFallTime[t] = 0f;
+            PlayCollapseSound();
             HingeTower(t); // in case it started before the views existed
             SyncFireViews(); // barriers under the wreck are gone
 
@@ -1583,6 +1587,7 @@ namespace CrushHour
             regionOrderCooldown[u.homeRegion] = RegionOrderCooldown;
             u.orderDoor = door;
             UpdateOrderArrow(u);
+            PlaySfx("Sfx/whistle", 0.35f);
             if (door >= 0)
                 Log($"{region.Label} patrol: evacuating via {venue.doors[door].name} ({people} people, {side.ToString().ToLowerInvariant()})", Severity.Good);
             else
@@ -1774,9 +1779,10 @@ namespace CrushHour
             if (keyboard == null) return;
             if (phase == Phase.Menu)
             {
-                if (keyboard.escapeKey.wasPressedThisFrame) MenuBack();
+                if (keyboard.escapeKey.wasPressedThisFrame) { PlayUi(MenuBackSound, 0.5f); MenuBack(); }
                 return;
             }
+            if (PauseMenuKeys(keyboard)) return;   // the pause menu takes the keyboard while it's open
             if (keyboard.rKey.wasPressedThisFrame && !(InControlRoom && controlRoom.Focused))   // in focus, R resets the camera (PTZ)
             {
                 if (phase == Phase.Results) RetryCurrentLevel();
@@ -1805,6 +1811,7 @@ namespace CrushHour
             if (keyboard.escapeKey.wasPressedThisFrame && !(InControlRoom && (controlRoom.Focused || controlRoom.EscapeTakenByRoom || radioTookEscape)))
             {
                 if (selectedUnit < 0 && phase == Phase.Planning) OpenMenu(); // back to the start menu
+                else if (selectedUnit < 0 && phase == Phase.Live) OpenPauseMenu(); // resume / restart / main menu
                 else selectedUnit = -1;
             }
             var patrol = SelectedPatrol();
@@ -1821,7 +1828,7 @@ namespace CrushHour
         void HandleMouse()
         {
             var mouse = Mouse.current;
-            if (mouse == null || phase == Phase.Results || phase == Phase.Menu || (InControlRoom && (!controlRoom.PointerActive || radioBusy)))
+            if (mouse == null || pauseMenu || phase == Phase.Results || phase == Phase.Menu || (InControlRoom && (!controlRoom.PointerActive || radioBusy)))
             {
                 CancelDrag();
                 return;
@@ -2103,7 +2110,8 @@ namespace CrushHour
         readonly Dictionary<string, Texture2D> textureCache = new();
         readonly Dictionary<string, GUIStyle> drawStyleCache = new();
 
-        void OnGUI()
+        /// <summary>The whole IMGUI pass; called by <c>OnGUI</c> (CrushHourGame.Audio.cs), which adds the click sound.</summary>
+        void DrawGui()
         {
             if (sim == null) return;
             uiScale = Mathf.Clamp(Screen.height / 900f, 0.75f, 2f);
@@ -2136,6 +2144,7 @@ namespace CrushHour
                 DrawRadio();
                 if (phase == Phase.Planning && !welcomeDismissed) DrawWelcome();
                 if (phase == Phase.Results) DrawResults();
+                if (pauseMenu) DrawPauseMenu();
                 DrawArrivalFade(arrivalHandoffFade);
                 return;
             }
@@ -2156,6 +2165,7 @@ namespace CrushHour
             DrawHoverInfo();
             if (phase == Phase.Planning && !welcomeDismissed) DrawWelcome();
             if (phase == Phase.Results) DrawResults();
+            if (pauseMenu) DrawPauseMenu();
             DrawArrivalFade(arrivalHandoffFade);
         }
 
@@ -2542,6 +2552,7 @@ namespace CrushHour
             bannerText = text;
             bannerSeverity = severity;
             bannerTime = 5f;
+            BannerSound(severity);
         }
 
         // ---------------------------------------------------------------- Top strip
@@ -2568,6 +2579,11 @@ namespace CrushHour
             if (phase == Phase.Planning)
             {
                 if (SpeedButton(new Rect(x, 14, 104, 32), "MAIN MENU", false)) deferred.Add(OpenMenu);
+                x += 118;
+            }
+            else if (phase == Phase.Live)
+            {
+                if (SpeedButton(new Rect(x, 14, 104, 32), "MENU [ESC]", pauseMenu)) deferred.Add(OpenPauseMenu);
                 x += 118;
             }
 
@@ -3238,7 +3254,7 @@ namespace CrushHour
             GUILayout.Label($"{sim.count} people are at {MapTitle}. Soon something will go wrong: a fire, a falling light tower, a gas leak, a blocked exit... " +
                             "Every round is different. People head for the nearest gate; if it's shut, they try another, and the queues grow.", labelStyle);
             GUILayout.Space(4);
-            GUILayout.Label($"Difficulty: <b>{DifficultyLabel}</b>. Esc (with nobody selected) goes back to the menu.", mutedStyle);
+            GUILayout.Label($"Difficulty: <b>{DifficultyLabel}</b>. Esc (with nobody selected) goes back to the menu; once the show is on it pauses (resume, restart, main menu).", mutedStyle);
             GUILayout.Space(10);
             WelcomeStep("1", "PLAN", $"You have {units.FindAll(x => x.role == Role.Patrolman).Count} patrols for {venue.regions.Count} zones, plus {megaphoneOfficers} megaphone police. They start at the busiest zones: move them by clicking them, then the map. A patrol looks after the zone it stands in. Draw barriers to steer the crowd.");
             WelcomeStep("2", "REACT", $"Field reports carry the first signs of trouble. Press J to inspect the area or K to send an officer. You have {difficultySettings.gateCrews} gate crews. Watch the people per minute at each exit, then select a patrol and press an arrow key to direct its zone.");

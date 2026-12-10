@@ -366,32 +366,20 @@ namespace CrushHour
 
         // ---------------------------------------------------------------- Sound
 
-        /// <summary>A short burst of radio static (made in code), on opening the radio and on each choice.</summary>
+        /// <summary>A short burst of radio static (a slice of a real recording), on opening the radio and on each choice.</summary>
         void PlayRadioClick()
         {
-            if (radioAudio == null)
-            {
-                radioAudio = cam.gameObject.AddComponent<AudioSource>();
-                radioAudio.playOnAwake = false;
-                radioAudio.spatialBlend = 0f;
-                radioAudio.volume = 0.35f;
-            }
-            if (radioClick == null)
-            {
-                const int rate = 22050;
-                int length = rate / 8;
-                var data = new float[length];
-                var r = new System.Random(7);
-                for (int i = 0; i < length; i++)
-                {
-                    float t = i / (float)length;
-                    float envelope = t < 0.05f ? t / 0.05f : Mathf.Exp(-(t - 0.05f) * 9f);
-                    data[i] = ((float)r.NextDouble() * 2f - 1f) * envelope * 0.8f + Mathf.Sin(i * 2f * Mathf.PI * 1400f / rate) * envelope * 0.2f;
-                }
-                radioClick = AudioClip.Create("Radio static", length, 1, rate, false);
-                radioClick.SetData(data, 0);
-            }
-            radioAudio.PlayOneShot(radioClick);
+            EnsureRadioAudio();
+            if (radioClick == null) radioClick = SoundBank.Get("Sfx/radio_click");
+            radioAudio.pitch = UnityEngine.Random.Range(0.94f, 1.06f);
+            SoundBank.Play(radioAudio, radioClick, 0.35f);
+        }
+
+        void EnsureRadioAudio()
+        {
+            if (radioAudio != null) return;
+            radioAudio = SoundBank.NewSource(cam.gameObject);
+            radioAudio.volume = 1f;
         }
     }
 }
