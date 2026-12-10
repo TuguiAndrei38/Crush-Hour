@@ -22,7 +22,13 @@ namespace CrushHour
     /// </summary>
     public partial class CrushHourGame
     {
-        public const int LandscapeLayer = 24;
+        /// <summary>
+        /// The landscape's layer. Was 24, which week 8 also gave to <see cref="ControlRoom.TaskMarkerLayer"/> (camera-task
+        /// markers), and every camera but a zoomed-in focused one culls that layer: the landscape vanished from the window,
+        /// the CCTV feeds and the video wall. Layers in use: 23 landscape, 24 task markers, 25/26 crowd, 27 minimap,
+        /// 28 captions, 29 room.
+        /// </summary>
+        public const int LandscapeLayer = 23;
 
         /// <summary>Used by the sky: the festival's night is rural, the stadium's and the metro's urban.</summary>
         enum Scenery { Countryside, City, Downtown }
@@ -106,6 +112,7 @@ namespace CrushHour
             BuildOutskirts(day, glow, random);
             day.Build(landscapeRoot, "Scenery", Lit);
             foreach (var go in glow.Build(landscapeRoot, "Night lights", Unlit)) landscapeNightOnly.Add(go);
+            Debug.Log($"Crush Hour: landscape for {MapCatalog.Get(selectedMap).Title} built ({landscapeRoot.childCount} objects on layer {LandscapeLayer}, other venues: {remoteVenueLook}).");
             SetLandscapeNight(IsNight);
         }
 

@@ -372,7 +372,12 @@ namespace CrushHour
                 {
                     ClickTakenByRoom = true;
                     bool ok = onSwitch?.Invoke(sw) ?? false;
-                    if (!ok) RejectSwitch(sw);
+                    if (!ok) { RejectSwitch(sw); PlayRoomSound("Sfx/ui_error", 0.5f); }
+                    else
+                    {
+                        PlayRoomSound("Sfx/board_cover", 0.5f, 0.05f);
+                        PlayRoomSound("Sfx/board_switch", 0.8f, 0.05f);
+                    }
                 }
                 return;
             }
@@ -382,6 +387,7 @@ namespace CrushHour
             if (!click) return;
             ClickTakenByRoom = true;
             button.pressedUntil = Time.unscaledTime + 0.15f;
+            PlayRoomSound("Sfx/board_button", 0.8f, 0.05f);
             if (button.camera == -1) { if (planning) onStart?.Invoke(); }
             else if (button.camera == 0) SetWallAuto();
             else SelectWall(button.camera - 1, true);

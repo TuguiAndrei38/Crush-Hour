@@ -21,7 +21,7 @@ namespace CrushHour
         public float[] phaseDurations = { 90f, 90f, 180f, 60f };
         [Tooltip("Share of the crowd still queueing outside the entrances when the doors open (they come in in 4 waves).")]
         [Range(0f, 0.5f)] public float arrivingShare = 0.25f;
-        [Tooltip("Beats per minute of the bass pulse.")]
+        [Tooltip("Starting tempo guess (beats per minute) for the dancers; the beat tracker locks onto the playing track.")]
         public float musicBpm = 126f;
 
         enum MomentState { Pending, Active, Solved, Failed, Over, Cancelled }
@@ -50,7 +50,7 @@ namespace CrushHour
         RoundGenerator.EveningPlan evening;
         readonly List<Moment> moments = new();
         int eveningPhase = -1;
-        float showClock, momentClock, heat, chatterTimer, timelineTimer, fireworkTimer, beatClock, beatAccumulator, lightBlend;
+        float showClock, momentClock, heat, chatterTimer, timelineTimer, fireworkTimer, beatClock, lightBlend;
         int streak, bestStreak, momentScore, initialDrunks;
         bool onFire, calmExodus;
         Vector2[] homeAnchor;
@@ -71,8 +71,6 @@ namespace CrushHour
         Light fireworkLight;
         readonly List<Light> strobes = new();
         float rainUntil = -1f;
-        AudioSource musicSource;
-        AudioClip kickClip;
         Material particleMaterial;
 
         /// <summary>The show ended without an incident: people leave calmly (no siren).</summary>
@@ -106,7 +104,7 @@ namespace CrushHour
             foreach (var m in moments) if (m.marker != null) Destroy(m.marker);
             moments.Clear();
             eveningPhase = -1;
-            showClock = momentClock = heat = chatterTimer = timelineTimer = fireworkTimer = beatClock = beatAccumulator = lightBlend = 0f;
+            showClock = momentClock = heat = chatterTimer = timelineTimer = fireworkTimer = beatClock = lightBlend = 0f;
             streak = bestStreak = momentScore = initialDrunks = 0;
             onFire = calmExodus = false;
             homeAnchor = null;
@@ -297,6 +295,7 @@ namespace CrushHour
             ShowBanner(headline, advice, Severity.Info);
             Log($"Show: {name.ToLowerInvariant()}. {advice}", Severity.Info);
             PlayRadioClick();
+            if (index is RoundGenerator.WarmUp or RoundGenerator.Headliner or RoundGenerator.Encore) PhaseStartSound();
             bool dancing = index == RoundGenerator.Headliner || index == RoundGenerator.Encore;
             for (int i = 0; i < sim.count; i++)
                 sim.dancing[i] = dancing && sim.state[i] == AgentState.Active && NearStage(sim.position[i]);
@@ -320,6 +319,7 @@ namespace CrushHour
             evacuationTime = 0f;
             incidentAnnouncement = "The show is over. Please leave calmly through the nearest open exit.";
             sim.StartExodus();
+            PlaySfx("Sfx/cheer_fireworks", 0.5f, 0f);
             controlRoom.WallBanner("SHOW'S OVER – EXODUS", PhaseYellow, 5f);
             ShowBanner("SHOW'S OVER", "Everyone is leaving at once. Open the emergency gates and spread them over every exit.", Severity.Warning);
             Log("The show is over: everyone is heading for the exits at once. Open the emergency gates and order the zones out.", Severity.Warning);
@@ -1170,44 +1170,14 @@ namespace CrushHour
                 if (sim.state[i] == AgentState.Active && !sim.drunk[i]) sim.panic[i] = Mathf.Max(sim.panic[i], 0.12f);
         }
 
-        /// <summary>A bass pulse made in code, louder each phase; stops at EXODUS. Drives the dancers' beat.</summary>
+        /// <summary>
+        /// The dancers' beat while the show plays (stops at EXODUS). The music itself is a recorded track per phase
+        /// (<see cref="WantedTrack"/> in CrushHourGame.Audio.cs); <see cref="TrackBeat"/> follows its kicks.
+        /// </summary>
         void UpdateMusic(float dt)
         {
             bool playing = phase == Phase.Live && eveningPhase >= 0 && eveningPhase < RoundGenerator.Exodus;
             crowdRenderer.beatTime = playing ? beatClock : -1f;
-            if (!playing || dt <= 0f) return;
-            float beats = dt * musicBpm / 60f / Mathf.Max(1f, Speeds[speedIndex]); // the music doesn't speed up with the game
-            beatClock += beats;
-            beatAccumulator += beats;
-            if (beatAccumulator < 1f) return;
-            beatAccumulator -= Mathf.Floor(beatAccumulator);
-            if (musicSource == null)
-            {
-                musicSource = gameObject.AddComponent<AudioSource>();
-                musicSource.playOnAwake = false;
-                musicSource.spatialBlend = 0f;
-            }
-            if (kickClip == null) kickClip = MakeKick();
-            float volume = eveningPhase switch { RoundGenerator.Doors => 0.12f, RoundGenerator.WarmUp => 0.2f, RoundGenerator.Headliner => 0.32f, _ => 0.38f };
-            musicSource.PlayOneShot(kickClip, volume);
-        }
-
-        static AudioClip MakeKick()
-        {
-            const int rate = 22050;
-            int length = rate * 3 / 10;
-            var data = new float[length];
-            float phaseAcc = 0f;
-            for (int n = 0; n < length; n++)
-            {
-                float t = n / (float)rate;
-                float freq = Mathf.Lerp(45f, 120f, Mathf.Exp(-t * 30f));
-                phaseAcc += 2f * Mathf.PI * freq / rate;
-                data[n] = Mathf.Sin(phaseAcc) * Mathf.Exp(-t * 9f) * 0.9f;
-            }
-            var clip = AudioClip.Create("Bass pulse", length, 1, rate, false);
-            clip.SetData(data, 0);
-            return clip;
         }
 
         // ================================================================ Debrief

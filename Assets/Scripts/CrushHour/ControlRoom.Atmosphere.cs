@@ -7,7 +7,7 @@ namespace CrushHour
 {
     /// <summary>
     /// Step 8: atmosphere and performance. A CCTV look on every screen (scanlines + vignette overlay, flickering
-    /// noise), a red alarm beacon and light that pulse during an incident, sounds made in code (monitor hum, alarm),
+    /// noise), a red alarm beacon and light that pulse during an incident, the recorded room alarm (Audio/Sfx/room_alarm) and the room's own sounds (<see cref="PlayRoomSound"/>),
     /// and an automatic quality step-down when frames get slow.
     /// </summary>
     public partial class ControlRoom
@@ -15,7 +15,7 @@ namespace CrushHour
         [Header("Atmosphere")]
         [Range(0f, 1f)] public float screenScanlines = 0.22f;
         [Range(0f, 1f)] public float screenNoise = 0.05f;
-        [Range(0f, 1f)] public float humVolume = 0.08f, alarmVolume = 0.18f;
+        [Range(0f, 1f)] public float alarmVolume = 0.18f;
 
         [Header("Performance")]
         [Tooltip("Lower the CCTV refresh rates when the frame time stays above this (s; 1/40 = 40 fps).")]
@@ -30,7 +30,8 @@ namespace CrushHour
         Texture2D scanlineTexture, noiseTexture;
         Light alarmLight;
         Material alarmMaterial;
-        AudioSource humSource, alarmSource;
+        AudioSource alarmSource, roomSfx, chairSource, ptzMotor;
+        float chairStopAt = -1f, ptzSpeed;
         float smoothedFrame = 1f / 60f, slowFor, fastFor;
         int qualityLevel;   // 0 full, 1 reduced, 2 low
         static readonly float[] FeedFpsLevels = { 8f, 6f, 4f }, WallFpsLevels = { 30f, 20f, 15f }, MinimapFpsLevels = { 5f, 4f, 3f };
@@ -73,7 +74,6 @@ namespace CrushHour
                             material.SetColor("_EmissionColor", Color.black);
                         }
                 }
-                if (humSource != null) { humSource.volume = 0f; humSource.Stop(); }
                 if (alarmSource != null) { alarmSource.volume = 0f; alarmSource.Stop(); }
                 if (alarmLight != null) alarmLight.intensity = 0f;
                 if (alarmMaterial != null) alarmMaterial.SetColor("_EmissionColor", Color.black);
@@ -87,11 +87,6 @@ namespace CrushHour
                 foreach (var feed in feeds) { feed.nextRender = 0f; feed.captionTick = -1; }
                 nextWallRender = nextMinimapRender = 0f;
                 wallCaptionTick = -1;
-                if (humSource != null)
-                {
-                    humSource.volume = humVolume;
-                    if (!humSource.isPlaying) humSource.Play();
-                }
             }
             if (overlayRoot != null) overlayRoot.gameObject.SetActive(powered);
             SetInfoPower(powered);
@@ -237,26 +232,18 @@ namespace CrushHour
                 }
             if (alarmMaterial != null) ownedBoardMaterials.Add(alarmMaterial);
 
-            humSource = gameObject.AddComponent<AudioSource>();
-            humSource.clip = MakeHum();
-            humSource.loop = true;
-            humSource.spatialBlend = 0f;
-            humSource.volume = humVolume;
-            humSource.Play();
-            alarmSource = gameObject.AddComponent<AudioSource>();
-            alarmSource.clip = MakeSiren();
-            alarmSource.loop = true;
-            alarmSource.spatialBlend = 0f;
-            alarmSource.volume = 0f;
+            // No room tone: the old generated 50 Hz monitor hum was the buzz heard from the start of every game.
+            alarmSource = SoundBank.NewSource(gameObject, loop: true);
+            alarmSource.clip = SoundBank.Get("Sfx/room_alarm");
         }
 
         void AnimateAtmosphere()
         {
+            UpdateRoomAudio();
             if (PowerOut)
             {
                 if (alarmLight != null) alarmLight.intensity = 0f;
                 if (alarmMaterial != null) alarmMaterial.SetColor("_EmissionColor", Color.black);
-                if (humSource != null) humSource.volume = 0f;
                 if (alarmSource != null) alarmSource.volume = 0f;
                 return;
             }
@@ -279,12 +266,11 @@ namespace CrushHour
 
             if (alarmSource != null)
             {
-                float target = alarm ? alarmVolume : 0f;
+                float target = alarm ? alarmVolume * SoundBank.SfxVolume : 0f;
                 alarmSource.volume = Mathf.MoveTowards(alarmSource.volume, target, Time.unscaledDeltaTime * 0.5f);
                 if (alarmSource.volume > 0f && !alarmSource.isPlaying) alarmSource.Play();
                 if (alarmSource.volume <= 0f && alarmSource.isPlaying) alarmSource.Stop();
             }
-            if (humSource != null) humSource.volume = humVolume;
 
             AdaptQuality();
         }
@@ -345,42 +331,60 @@ namespace CrushHour
             data.requiresColorOption = CameraOverrideOption.Off;
         }
 
-        // ---------------------------------------------------------------- Sounds (made in code)
+        // ---------------------------------------------------------------- Sounds
 
-        static AudioClip MakeHum()
+        /// <summary>Chair creaks fade out at the end of their slice; the PTZ motor runs while the focused camera turns or zooms.</summary>
+        void UpdateRoomAudio()
         {
-            const int rate = 22050;
-            int length = rate * 2;   // loops seamlessly: whole cycles of 50/100/150 Hz in 2 s
-            var data = new float[length];
-            var r = new System.Random(3);
-            for (int i = 0; i < length; i++)
+            float dt = Time.unscaledDeltaTime;
+            if (chairSource != null && chairSource.isPlaying && chairStopAt >= 0f)
             {
-                float t = i / (float)rate;
-                data[i] = 0.5f * Mathf.Sin(2f * Mathf.PI * 50f * t) + 0.3f * Mathf.Sin(2f * Mathf.PI * 100f * t)
-                        + 0.12f * Mathf.Sin(2f * Mathf.PI * 150f * t) + 0.08f * ((float)r.NextDouble() * 2f - 1f);
+                float left = chairStopAt - Time.unscaledTime;
+                if (left <= 0f) { chairSource.Stop(); chairStopAt = -1f; }
+                else if (left < 0.15f) chairSource.volume *= left / 0.15f;
             }
-            var clip = AudioClip.Create("Monitor hum", length, 1, rate, false);
-            clip.SetData(data, 0);
-            return clip;
+            var motorClip = SoundBank.Get("Sfx/ptz_motor_loop");
+            if (motorClip == null) return;
+            if (ptzMotor == null)
+            {
+                ptzMotor = SoundBank.NewSource(gameObject, loop: true);
+                ptzMotor.clip = motorClip;
+            }
+            bool turning = ptzSpeed > 1.5f && !PowerOut;
+            float target = turning ? 0.22f * SoundBank.SfxVolume : 0f;
+            ptzMotor.volume = Mathf.MoveTowards(ptzMotor.volume, target, dt * (turning ? 3f : 1.5f));
+            ptzMotor.pitch = Mathf.Lerp(ptzMotor.pitch <= 0f ? 1f : ptzMotor.pitch, 0.85f + Mathf.Min(ptzSpeed / 90f, 0.4f), dt * 6f);
+            if (ptzMotor.volume > 0.001f && !ptzMotor.isPlaying)
+            {
+                ptzMotor.time = Random.Range(0f, motorClip.length * 0.7f);
+                ptzMotor.Play();
+            }
+            else if (ptzMotor.volume <= 0.001f && ptzMotor.isPlaying) ptzMotor.Stop();
         }
 
-        static AudioClip MakeSiren()
+        /// <summary>A short random slice of the office-chair creaks recording (sit, stand, rolling).</summary>
+        internal void PlayChairCreak(float volume)
         {
-            const int rate = 22050;
-            int length = rate * 2;   // two-tone: 0.5 s high, 0.5 s low, twice
-            var data = new float[length];
-            float phase = 0f;
-            for (int i = 0; i < length; i++)
-            {
-                float t = i / (float)rate;
-                float f = Mathf.Repeat(t, 1f) < 0.5f ? 880f : 660f;
-                phase += 2f * Mathf.PI * f / rate;
-                float square = Mathf.Sin(phase) > 0f ? 1f : -1f;
-                data[i] = (0.6f * Mathf.Sin(phase) + 0.15f * square) * 0.7f;
-            }
-            var clip = AudioClip.Create("Alarm", length, 1, rate, false);
-            clip.SetData(data, 0);
-            return clip;
+            var clip = SoundBank.Get("Sfx/chair_creaks");
+            if (clip == null || SoundBank.SfxVolume <= 0f) return;
+            if (chairSource == null) chairSource = SoundBank.NewSource(gameObject);
+            chairSource.clip = clip;
+            chairSource.volume = volume * SoundBank.SfxVolume;
+            chairSource.pitch = Random.Range(0.92f, 1.08f);
+            chairSource.time = Random.Range(0f, Mathf.Max(0f, clip.length - 1f));
+            chairSource.Play();
+            chairStopAt = Time.unscaledTime + Random.Range(0.45f, 0.8f);
+        }
+
+        /// <summary>A room sound (board, breaker, door, footsteps): "Sfx/door", or a prefix with numbered variants ("Sfx/step").</summary>
+        internal void PlayRoomSound(string name, float volume = 1f, float pitchJitter = 0f)
+        {
+            var clip = SoundBank.Get(name);
+            if (clip == null) clip = SoundBank.Any(name);
+            if (clip == null) return;
+            if (roomSfx == null) roomSfx = SoundBank.NewSource(gameObject);
+            roomSfx.pitch = 1f + Random.Range(-pitchJitter, pitchJitter);
+            SoundBank.Play(roomSfx, clip, volume);
         }
     }
 }

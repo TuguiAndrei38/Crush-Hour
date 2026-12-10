@@ -116,9 +116,14 @@ namespace CrushHour
         [Tooltip("Through the window, people further than this (m) from the operator are drawn as plain boxes instead of animated models.")]
         public float windowCrowdLod = 55f;
 
+        /// <summary>Out on the service balcony or with the service door open: the venue's sounds aren't muffled by the box.</summary>
+        public bool HearsOutside { get; private set; }
+
         void UpdateWindowView()
         {
             if (OperatorCamera == null) return;
+            if (Root != null)
+                HearsOutside = Root.InverseTransformPoint(OperatorCamera.transform.position).z > BackWallZ - 0.6f || serviceDoorAngle > 20f;
             bool see = false;
             if (hasWindow)
             {

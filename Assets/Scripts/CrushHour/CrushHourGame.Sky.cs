@@ -129,6 +129,9 @@ namespace CrushHour
             }
             floodlights.Clear();
             if (night) BuildFloodlights();
+            Debug.Log($"Crush Hour: {(night ? "night" : "day")} show, sky \"{(RenderSettings.skybox != null ? RenderSettings.skybox.name : "none")}\" " +
+                      $"({(RenderSettings.skybox != null && RenderSettings.skybox.shader != null ? RenderSettings.skybox.shader.name : "-")}), " +
+                      $"sun {(sun != null ? sun.name : "missing")}, {floodlights.Count} night lights.");
         }
 
         void CaptureSceneLighting()

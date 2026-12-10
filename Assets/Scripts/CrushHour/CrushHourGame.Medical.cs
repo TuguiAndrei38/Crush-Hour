@@ -197,6 +197,7 @@ namespace CrushHour
                     a.leaveIn = AmbulanceStay;
                     a.view = BuildAmbulanceView(a);
                     venue.SetDoorBlocked(a.door, true, "Ambulance");
+                    PlaySfx("Sfx/police_siren", 0.3f, 0f, 0.92f);
                     // Load the treated injured, nearest this exit first.
                     var treated = new List<int>();
                     for (int i = 0; i < care.Length; i++) if (care[i] == Care.Treated) treated.Add(i);
