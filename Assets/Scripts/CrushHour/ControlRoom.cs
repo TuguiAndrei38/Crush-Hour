@@ -242,7 +242,7 @@ namespace CrushHour
             OperatorCamera = camera;
             camera.transform.SetParent(null);
             camera.nearClipPlane = 0.03f;
-            camera.farClipPlane = 60f;   // the room only: the venue is 400 m away
+            camera.farClipPlane = 600f;   // include the horizon through the window
             // Only the room layer: otherwise the whole crowd (instanced, no per-instance culling) and the venue are
             // still submitted to this camera every frame, plus a shadow pass for them.
             camera.cullingMask = 1 << RoomLayer;
@@ -295,6 +295,11 @@ namespace CrushHour
         /// <summary>Seated: the eye stays put, yaw 0 faces the video wall (-Z in the room).</summary>
         void ApplyView()
         {
+            if (!OnFoot && chair != null)
+            {
+                chair.localPosition = new Vector3(seat.x, 0f, seat.z + 0.05f);
+                chair.localRotation = Quaternion.Euler(0f, yaw, 0f);
+            }
             var seatPos = Root.TransformPoint(seat);
             var seatRot = Root.rotation * Quaternion.Euler(pitch, 180f + yaw, 0f);
             if (focusBlend <= 0f)
@@ -328,11 +333,6 @@ namespace CrushHour
             seat.x = Mathf.Clamp(seat.x, -2.6f, 2.6f);
             float zMin = 3.05f + 0.46f + Mathf.Max(0f, Mathf.Abs(seat.x) - 0.86f) * Mathf.Tan(30f * Mathf.Deg2Rad);
             seat.z = Mathf.Clamp(seat.z, zMin, 8.5f);
-            if (chair != null)
-            {
-                chair.localPosition = new Vector3(seat.x, 0f, seat.z + 0.05f);
-                chair.localRotation = Quaternion.Euler(0f, yaw, 0f);
-            }
         }
 
         /// <summary>The walkie-talkie in the operator's left hand, low in the view (step 6).</summary>

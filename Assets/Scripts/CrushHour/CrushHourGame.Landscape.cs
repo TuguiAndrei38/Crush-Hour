@@ -404,9 +404,8 @@ namespace CrushHour
 
         /// <summary>
         /// Another venue as its level looks, built from the same layout (<see cref="FestivalVenue"/> for that map): its
-        /// ground (cell colours as the level's ground, without the heatmap), the fence, every solid landmark (the
-        /// festival's with Oli's art prefabs, like the level; the others as the level's blocks), the gates (closed), a
-        /// paved plaza around it, a static crowd in its spawn zones, and at night a glow on its light towers.
+        /// ground (cell colours without the heatmap), fence, landmark models, closed gates, a paved plaza around it,
+        /// a static crowd in its spawn zones, and at night a glow on its light towers.
         /// </summary>
         void BuildRemoteLevel(SceneryBatch day, SceneryBatch glow, VenueMap map, Vector2 centre, System.Random r)
         {
@@ -470,11 +469,11 @@ namespace CrushHour
                 }
             }
 
-            // Landmarks: the festival's art prefabs (as the level), otherwise the level's blocks.
+            // Use the same models and placements as the played level.
             foreach (var l in layout.landmarks)
             {
                 if (!l.solid) continue;
-                if (TryBuildFestivalLandmark(l, out var view, root, map, false)) continue;
+                if (TryBuildVenueLandmark(l, out _, root, map)) continue;
                 float inset = 0.15f;
                 day.Box(new Vector3(origin.x + l.rect.center.x, l.height * 0.5f, origin.y + l.rect.center.y),
                     new Vector3(l.rect.width - inset, l.height, l.rect.height - inset), 0f, l.color);
@@ -491,7 +490,7 @@ namespace CrushHour
 
             // Gates (closed, as at the start of a level).
             foreach (var g in layout.gates)
-                day.Box(new Vector3(origin.x + g.rect.center.x, 0.7f, origin.y + g.rect.center.y), new Vector3(g.rect.width, 1.4f, g.rect.height), 0f, GateClosedColor);
+                BuildGateView(g, root);
 
             // A static crowd in the spawn zones (small figures: body + head), so the venue looks busy like the level.
             var clothes = new[]

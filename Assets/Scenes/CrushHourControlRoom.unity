@@ -264,7 +264,8 @@ MonoBehaviour:
   boardModel: {fileID: 919132149155446097, guid: e064f41b46f57c74f847824e09acb3fe, type: 3}
   chairModel: {fileID: 919132149155446097, guid: 89e8c47925db7b3479e0d5449b3a5556, type: 3}
   cctvModel: {fileID: 919132149155446097, guid: 56dce6ff0e607d244907470131dd0d91, type: 3}
-  walkieModel: {fileID: 0}
+  walkieModel: {fileID: 919132149155446097, guid: 995ae43a74634c74d836d3fae6809a45, type: 3}
+  chargerModel: {fileID: 919132149155446097, guid: 52f955dc128d7264dad6807235c502e7, type: 3}
   litMaterial: {fileID: 2100000, guid: a0034c0234cb7034c97b0917f01ac52c, type: 2}
   lampColor: {r: 1, g: 0.96, b: 0.9, a: 1}
   lampIntensity: 20

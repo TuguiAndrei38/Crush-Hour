@@ -20,7 +20,7 @@ namespace CrushHour
 
         // The opening in the back wall (room-local, wall from z 9 to 9.2): right of the door, nearly floor to ceiling.
         const float WindowX0 = -2.6f, WindowX1 = 4.4f, WindowY0 = 0.2f, WindowY1 = 4.6f, BackWallZ = 9f, WallThickness = 0.2f;
-        bool hasWindow, venueInView, viewMaskSet;
+        bool hasWindow;
         Bounds windowBounds;
         readonly Plane[] viewPlanes = new Plane[6];
 
@@ -96,7 +96,7 @@ namespace CrushHour
             // a handrail in front of the glass
             Prim(holder, PrimitiveType.Cube, RoomMaterial("M_Door_Metal"), new Vector3(cx, 1.05f, BackWallZ - 0.12f), new Vector3(w, 0.04f, 0.04f), Quaternion.identity);
 
-            windowBounds = new Bounds(Root.TransformPoint(new Vector3(cx, cy, zc)), new Vector3(w, h, 0.4f));
+            windowBounds = new Bounds(new Vector3(cx, cy, zc), new Vector3(w + bar, h + bar, WallThickness + 2f * bar));
             hasWindow = true;
         }
 
@@ -110,19 +110,15 @@ namespace CrushHour
         /// Every frame after the view is placed: the operator camera draws the venue (and the crowd) only while the
         /// window is in view; facing the desk it draws just the room, which is much cheaper.
         /// </summary>
-        /// <summary>The operator camera is looking out of the window this frame (it draws the venue).</summary>
-        public bool VenueInView => venueInView;
-
-        [Tooltip("Through the window, people further than this (m) from the operator are drawn as plain boxes instead of animated models.")]
-        public float windowCrowdLod = 55f;
-
         void UpdateWindowView()
         {
             if (OperatorCamera == null) return;
             bool see = false;
             if (hasWindow)
             {
-                GeometryUtility.CalculateFrustumPlanes(OperatorCamera, viewPlanes);
+                // Test the whole opening in room coordinates, with the final pose for this frame.
+                var roomToClip = OperatorCamera.projectionMatrix * OperatorCamera.worldToCameraMatrix * Root.localToWorldMatrix;
+                GeometryUtility.CalculateFrustumPlanes(roomToClip, viewPlanes);
                 see = GeometryUtility.TestPlanesAABB(viewPlanes, windowBounds);
             }
             // Out on the service balcony (past the back wall), or with the service door open, the venue is right
@@ -132,16 +128,11 @@ namespace CrushHour
                 var local = Root.InverseTransformPoint(OperatorCamera.transform.position);
                 see = local.z > BackWallZ - 0.6f || serviceDoorAngle > 1f;
             }
-            if (see == venueInView && viewMaskSet) return;
-            viewMaskSet = true;
-            venueInView = see;
-            // The landscape around the venue is always drawn (seen from the balcony too); it's a few merged meshes.
-            // Through the window the crowd comes from the renderer's own culled draw for this camera (layer 0, see
-            // CrowdRenderer.SetViewCamera), so both full-crowd layers are culled here.
-            OperatorCamera.cullingMask = see
-                ? ~((1 << CaptionLayer) | (1 << MinimapLayer) | (1 << CrowdSimpleLayer) | (1 << CrowdDetailLayer) | (1 << TaskMarkerLayer))
+            // Share the wall's detailed crowd submission. The camera and the walls handle visibility.
+            int mask = see
+                ? ~((1 << CaptionLayer) | (1 << MinimapLayer) | (1 << CrowdSimpleLayer) | (1 << TaskMarkerLayer))
                 : (1 << RoomLayer) | (1 << CrushHourGame.LandscapeLayer);
-            OperatorCamera.farClipPlane = 600f; // the landscape's horizon reaches ~540 m
+            if (OperatorCamera.cullingMask != mask) OperatorCamera.cullingMask = mask;
         }
 
         /// <summary>The pointer ray goes out through the window opening (so it can be used directly on the venue).</summary>

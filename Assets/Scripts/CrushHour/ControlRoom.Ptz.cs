@@ -14,7 +14,7 @@ namespace CrushHour
     public partial class ControlRoom
     {
         /// <summary>Camera-task hints (e.g. the fight marker): drawn only by the focused camera while zoomed in.</summary>
-        public const int TaskMarkerLayer = 24;
+        public const int TaskMarkerLayer = 23;
 
         [Header("PTZ cameras")]
         [Tooltip("Degrees per pixel of mouse movement while turning a camera (slower when zoomed in).")]

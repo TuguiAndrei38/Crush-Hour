@@ -43,6 +43,7 @@ namespace CrushHour
             public Vector2 position;
             public readonly List<Vector2> path = new();
             public Transform root;
+            public StaffAppearance appearance;
             public LineRenderer ring, arrow;
             /// <summary>Patrolmen: the door their last zone order sent people to (-1 none), drawn as a big ground arrow.</summary>
             public int orderDoor = -1;
@@ -231,7 +232,7 @@ namespace CrushHour
         readonly Dictionary<Color, Material> unlitCache = new();
         readonly Dictionary<int, GameObject> barrierViews = new();
         readonly Dictionary<int, Transform> fireViews = new();
-        readonly List<MeshRenderer> gateViews = new();
+        readonly List<GateView> gateViews = new();
         /// <summary>The truck or scaffolding in front of each blocked door.</summary>
         readonly Dictionary<Door, GameObject> blockerViews = new();
         /// <summary>Light tower blocks (index = venue.lightTowers), and the pivot each is hinged on once it starts swaying.</summary>
@@ -316,12 +317,12 @@ namespace CrushHour
             EndArrivalCamera();
             if (controlRoom != null) controlRoom.PowerRestored -= OnControlRoomPowerRestored;
             crowdRenderer?.Dispose();
+            foreach (var model in personModels) model.Dispose();
             DisposeMenuAssets();
         }
 
         void LoadPersonModels()
         {
-            if (personPrefabs == null || personPrefabs.Length == 0) return;
             var shader = crowdAnimationShader != null ? crowdAnimationShader : Shader.Find("CrushHour/CrowdVAT");
 #if UNITY_EDITOR
             if (shader != null && UnityEditor.ShaderUtil.ShaderHasError(shader))
@@ -331,12 +332,16 @@ namespace CrushHour
             }
 #endif
             if (shader != null && !shader.isSupported) shader = null;
-            foreach (var prefab in personPrefabs)
+            void Load(GameObject prefab)
             {
-                if (prefab == null) continue;
-                var model = PersonModel.Build(prefab, Lit(Color.white), shader, crowdClips, personHeight, modelYawOffset);
+                if (prefab == null) return;
+                var model = PersonModel.Build(prefab, Lit(Color.white), shader, crowdClips, personHeight, modelYawOffset, InControlRoom);
                 if (model != null) personModels.Add(model);
             }
+            if (personPrefabs != null)
+                foreach (var prefab in personPrefabs) Load(prefab);
+            // Older or custom room scenes can have an empty wardrobe. Keep a real spectator on their cameras.
+            if (InControlRoom && personModels.Count == 0) Load(Resources.Load<GameObject>("Normal Spectator"));
             int animated = personModels.FindAll(m => m.Animated).Count;
             Debug.Log($"Crush Hour: {personModels.Count} person models loaded, {animated} animated.");
         }
@@ -362,7 +367,6 @@ namespace CrushHour
             towerViews.Clear();
             towerPivots.Clear();
             towerFallTime.Clear();
-            festivalLandmarkHeights.Clear();
             fieldReports.Clear();
             earlyOrderRegions.Clear();
             selectedReport = null;
@@ -387,9 +391,7 @@ namespace CrushHour
             sim = new CrowdSimulation(crowd, venue, rng);
             var bounds = new Bounds(new Vector3(W * 0.5f, 1f, H * 0.5f), new Vector3(W, 4f, H));
             crowdRenderer = new CrowdRenderer(sim, cubeMesh, agentRenderParams, personModels, bounds, rng) { ShowMarkers = stateMarkers };
-            // Control room: animated models only on the video wall; the small feeds and the minimap get plain boxes.
-            if (InControlRoom && controlRoom.simpleCrowdOnMonitors)
-                crowdRenderer.SetDualDetail(ControlRoom.CrowdDetailLayer, ControlRoom.CrowdSimpleLayer);
+            if (InControlRoom) crowdRenderer.ConfigureControlRoom(controlRoom.simpleCrowdOnMonitors);
 
             phase = playArrivals ? Phase.Arrivals : Phase.Planning;
             cameraRig.controlsEnabled = true;
@@ -466,23 +468,23 @@ namespace CrushHour
             var labelPositions = new Dictionary<string, (Vector3 sum, int n)>();
             foreach (var l in venue.landmarks)
             {
+                float labelHeight = l.height + 0.5f;
                 if (l.solid)
                 {
-                    var block = TryBuildFestivalLandmark(l, out var festivalView)
-                        ? festivalView : CreateBlock(l.name, l.rect, l.height, l.color, 0.15f);
+                    if (TryBuildVenueLandmark(l, out var view, world, selectedMap))
+                        labelHeight = FestivalBounds(view.transform, world).max.y + 0.5f;
+                    else
+                        view = CreateBlock(l.name, l.rect, l.height, l.color, 0.15f);
                     int tower = venue.lightTowers.IndexOf(l);
-                    if (tower >= 0) towerViews[tower] = block.transform;
+                    if (tower >= 0) towerViews[tower] = view.transform;
                 }
-                float labelHeight = l.height + 0.5f;
-                if (selectedMap == VenueMap.SummerFestival && festivalLandmarkHeights.TryGetValue(l, out float visualHeight))
-                    labelHeight = visualHeight + 0.5f;
                 var p = new Vector3(l.rect.center.x, labelHeight, l.rect.center.y);
                 labelPositions[l.name] = labelPositions.TryGetValue(l.name, out var acc) ? (acc.sum + p, acc.n + 1) : (p, 1);
             }
             foreach (var kv in labelPositions) labels.Add((kv.Key.ToUpperInvariant(), kv.Value.sum / kv.Value.n));
 
             foreach (var g in venue.gates)
-                gateViews.Add(CreateBlock(g.name, g.rect, 1.4f, GateClosedColor).GetComponent<MeshRenderer>());
+                gateViews.Add(BuildGateView(g, world));
         }
 
         GameObject CreateBlock(string name, RectInt rect, float height, Color color, float inset = 0f)
@@ -541,11 +543,13 @@ namespace CrushHour
             var root = unit.root = new GameObject(unit.Name).transform;
             root.SetParent(world, false);
             root.position = new Vector3(post.x, 0f, post.y);
+            var uniform = Resources.Load<GameObject>(role == Role.Patrolman ? "Staff/Patrol" : "Staff/Police");
+            unit.appearance = Instantiate(uniform, root, false).GetComponent<StaffAppearance>();
+            unit.cap = unit.appearance.Cap;
             if (role == Role.Patrolman)
             {
                 var zoneColor = zone >= 0 ? venue.regions[zone].color : PatrolColor;
-                AddPart(root, new Vector3(0f, 0.9f, 0f), new Vector3(0.6f, 1.8f, 0.6f), PatrolColor);
-                unit.cap = AddPart(root, new Vector3(0f, 1.9f, 0f), new Vector3(0.7f, 0.2f, 0.7f), zoneColor).GetComponent<Renderer>(); // cap in the zone's colour
+                unit.cap.sharedMaterial = Lit(zoneColor);
                 var arrowObject = new GameObject("Facing");
                 arrowObject.transform.SetParent(root, false);
                 var arrow = unit.arrow = arrowObject.AddComponent<LineRenderer>();
@@ -557,8 +561,7 @@ namespace CrushHour
             }
             else
             {
-                AddPart(root, new Vector3(0f, 0.9f, 0f), new Vector3(0.6f, 1.8f, 0.6f), PoliceColor);
-                AddPart(root, new Vector3(0f, 1.9f, 0f), new Vector3(0.7f, 0.2f, 0.7f), MegaphoneColor); // cap
+                unit.cap.sharedMaterial = Lit(MegaphoneColor);
                 var wave = new GameObject("Announcement").transform;
                 wave.SetParent(root, false);
                 var line = AddCircle(wave.gameObject, 1f, MegaphoneColor);
@@ -688,7 +691,6 @@ namespace CrushHour
             UpdateFloodlights();
             UpdateSmoke(paused ? 0f : phase == Phase.Results ? Time.deltaTime : Time.deltaTime * Speeds[speedIndex]);
             crowdRenderer.ShowMarkers = stateMarkers;
-            if (InControlRoom) crowdRenderer.SetViewCamera(controlRoom.OperatorCamera, 0, controlRoom.VenueInView, controlRoom.windowCrowdLod);
             crowdRenderer.Render(paused ? 0f : Mathf.Max(simDt, phase == Phase.Results ? Time.deltaTime : 0f));
             if (InControlRoom)
             {
@@ -1706,6 +1708,7 @@ namespace CrushHour
         void PlaceBarrierLine(int from, int to)
         {
             bool outOfBudget = false;
+            bool runsNorthSouth = Mathf.Abs(to / W - from / W) > Mathf.Abs(to % W - from % W);
             foreach (int c in LineCells(from, to))
             {
                 if (venue.cells[c] != CellType.Open) continue;
@@ -1716,7 +1719,7 @@ namespace CrushHour
                 }
                 venue.TryPlaceBarrier(c);
                 sim.Evict(c, venue);
-                barrierViews[c] = CreateBlock("Barrier", new RectInt(c % W, c / W, 1, 1), 1f, BarrierColor, 0.1f);
+                barrierViews[c] = BuildBarrierView(c, runsNorthSouth);
                 barriersUsed++;
             }
             if (outOfBudget) Log($"Out of barriers ({BarrierBudget} sections). Right-click a barrier to pick it up.", Severity.Warning);
@@ -1931,6 +1934,13 @@ namespace CrushHour
             {
                 var u = units[i];
                 u.root.position = new Vector3(u.position.x, 0f, u.position.y);
+                if (u.root.gameObject.activeSelf)
+                {
+                    bool walking = u.path.Count > 0;
+                    var heading = walking || u.role == Role.Megaphone ? u.heading : u.facing;
+                    float timeScale = paused || phase == Phase.Results ? 0f : Speeds[speedIndex];
+                    u.appearance.ShowMotion(heading, walking ? UnitSpeed(u) : 0f, timeScale);
+                }
                 u.ring.widthMultiplier = i == selectedUnit ? 0.35f : 0.12f;
                 bool ringOn = u.escortPhase != EscortPhase.Escorting && u.clearingDoor < 0 && (u.role != Role.Patrolman || PatrolRing(u) > 0f); // no calming while walking someone out, clearing a door or resting
                 UpdateRingSize(u);
@@ -1948,12 +1958,7 @@ namespace CrushHour
             for (int i = 0; i < venue.gates.Count; i++)
             {
                 var g = venue.gates[i];
-                var t = gateViews[i].transform;
-                float h = Mathf.Lerp(1.4f, 0.12f, g.progress);
-                t.localPosition = new Vector3(t.localPosition.x, h * 0.5f, t.localPosition.z);
-                t.localScale = new Vector3(t.localScale.x, h, t.localScale.z);
-                var material = Lit(GateColor(g));
-                if (gateViews[i].sharedMaterial != material) gateViews[i].sharedMaterial = material;
+                gateViews[i].SetProgress(g.progress, Unlit(GateColor(g)));
             }
 
             UpdateTowerViews();
