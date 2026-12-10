@@ -326,7 +326,7 @@ namespace CrushHour
                 () => { showRegions = !showRegions; SaveMenuPreferences(); });
             DrawMenuOption(350, "Pressure map", "Colour the ground where the crowd is under pressure.", heatmap,
                 () => { heatmap = !heatmap; SaveMenuPreferences(); });
-            DrawMenuOption(442, "Crowd state markers", "Show coloured tiles for panic, injury and escort needs.", stateMarkers,
+            DrawMenuOption(442, "Crowd state markers", "Colour people by state on the minimap and show state tiles in top-down play.", stateMarkers,
                 () => { stateMarkers = !stateMarkers; SaveMenuPreferences(); });
             // Time of day: cycles Random -> Day -> Night; applied at once (the crowd behind the menu shows it) and to every new level.
             DrawMenuChoice(534, "Time of day", "Random picks day or night every time a level starts.", TimeOfDayLabel(timeOfDayChoice),

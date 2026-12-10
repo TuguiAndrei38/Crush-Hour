@@ -7,7 +7,6 @@ namespace CrushHour
     {
         // Visual replacements only: FestivalVenue still owns every obstacle and walkable cell.
         readonly Dictionary<string, GameObject> festivalPrefabs = new();
-        readonly Dictionary<Landmark, float> festivalLandmarkHeights = new();
         static readonly Color FestivalDeck = new(0.083f, 0.087f, 0.098f);
         static readonly Color FestivalWood = new(0.24f, 0.165f, 0.11f);
         static readonly Color FestivalTrim = new(0.93f, 0.49f, 0.11f);
@@ -20,13 +19,17 @@ namespace CrushHour
             return prefab;
         }
 
-        /// <param name="parent">Where to build it (default: the played level's world). The landscape passes its copy of the festival.</param>
-        /// <param name="map">Which map it's for (default: the played one).</param>
-        /// <param name="recordHeight">Record the visual height for the level's labels (only for the played level).</param>
-        bool TryBuildFestivalLandmark(Landmark landmark, out GameObject view, Transform parent = null, VenueMap? map = null, bool recordHeight = true)
+        // Played venues and their copies in the landscape use the same models.
+        bool TryBuildVenueLandmark(Landmark landmark, out GameObject view, Transform parent, VenueMap map)
+        {
+            if (map == VenueMap.CityStadium) return TryBuildStadiumLandmark(landmark, out view, parent, map);
+            if (map == VenueMap.MetroConcourse) return TryBuildMetroLandmark(landmark, out view, parent, map);
+            return TryBuildFestivalLandmark(landmark, out view, parent);
+        }
+
+        bool TryBuildFestivalLandmark(Landmark landmark, out GameObject view, Transform parent)
         {
             view = null;
-            if ((map ?? selectedMap) != VenueMap.SummerFestival) return false;
             string primary;
             switch (landmark.name)
             {
@@ -45,7 +48,7 @@ namespace CrushHour
 
             view = new GameObject(landmark.name);
             var root = view.transform;
-            root.SetParent(parent != null ? parent : world, false);
+            root.SetParent(parent, false);
             root.localPosition = new Vector3(landmark.rect.center.x, 0f, landmark.rect.center.y);
             var size = landmark.rect.size;
             switch (landmark.name)
@@ -103,7 +106,6 @@ namespace CrushHour
                     FestivalProp("Generator", root, Vector3.zero, new Vector3(size.x - 0.4f, 2f, size.y - 0.4f), 180f);
                     break;
             }
-            if (recordHeight) festivalLandmarkHeights[landmark] = FestivalBounds(root, root).max.y;
             return true;
         }
 

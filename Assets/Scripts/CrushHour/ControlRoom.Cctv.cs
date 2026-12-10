@@ -14,11 +14,11 @@ namespace CrushHour
     {
         /// <summary>Captions live on this layer; the operator camera never draws it.</summary>
         public const int CaptionLayer = 28;
-        /// <summary>Crowd layers: person models (video wall only) and plain boxes (desk feeds and minimap).</summary>
+        /// <summary>Full crowd geometry for the window and wall, lower detail for the small screens.</summary>
         public const int CrowdDetailLayer = 26, CrowdSimpleLayer = 25;
 
         [Header("Performance: what the small screens draw")]
-        [Tooltip("Desk feeds and the minimap draw people as plain boxes coloured by state; only the video wall draws the animated models.")]
+        [Tooltip("Use lighter versions of the same animated characters on the small desk feeds.")]
         public bool simpleCrowdOnMonitors = true;
         [Tooltip("A screen the operator isn't looking at refreshes this many seconds later than usual (0 = always live).")]
         public float hiddenFeedDelay = 2f;
@@ -102,7 +102,8 @@ namespace CrushHour
                 cam.transform.SetParent(cctvRoot, false);
                 feed.housing = PlaceCamera(cam, region.area, venueCenter);
                 cam.targetTexture = feed.texture;
-                cam.cullingMask = ~((1 << RoomLayer) | (1 << MinimapLayer) | (1 << CrowdDetailLayer) | (1 << TaskMarkerLayer));
+                int unusedCrowdLayer = simpleCrowdOnMonitors ? CrowdDetailLayer : CrowdSimpleLayer;
+                cam.cullingMask = ~((1 << RoomLayer) | (1 << MinimapLayer) | (1 << unusedCrowdLayer) | (1 << TaskMarkerLayer));
                 cam.nearClipPlane = 0.5f;
                 cam.farClipPlane = 250f;
                 cam.allowHDR = false;
