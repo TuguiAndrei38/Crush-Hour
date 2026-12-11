@@ -305,6 +305,15 @@ namespace CrushHour
             LoadMenuPreferences();
             LoadPersonModels();
             if (skipMenuOnce) menuLaunchedGame = launchedFromMenu;
+            bool restored = false;
+            if (pendingRoundLoad)
+            {
+                // CONTINUE from the start menu in another scene: load the saved round instead of starting one.
+                pendingRoundLoad = false;
+                skipMenuOnce = false;
+                restored = LoadRound();
+            }
+            if (restored) return;
             NewGame(playArrivals: skipMenuOnce);
             if (skipMenuOnce) skipMenuOnce = false;
             else OpenMenu();
@@ -377,7 +386,8 @@ namespace CrushHour
             log.Clear();
             lastWarning.Clear();
 
-            seed = Environment.TickCount & int.MaxValue;
+            seed = forcedSeed >= 0 ? forcedSeed : Environment.TickCount & int.MaxValue; // a loaded round rebuilds with its own seed
+            forcedSeed = -1;
             rng = new System.Random(seed);
             venue = new FestivalVenue(selectedMap);
             EnsureMenuPreviews(venue); // The replay uses this clean floor plan, before any incident changes the venue.
@@ -660,6 +670,7 @@ namespace CrushHour
             }
 
             UpdateAudio();
+            TickCareerClock();
             if (phase != Phase.Arrivals) HandleKeyboard();
             if (phase == Phase.Arrivals)
             {
@@ -911,7 +922,18 @@ namespace CrushHour
             PlayCollapseSound();
             HingeTower(t); // in case it started before the views existed
             SyncFireViews(); // barriers under the wreck are gone
+            BuildTowerWreck(t);
 
+            string crushed = t.Crushed == 1 ? "1 person was" : $"{t.Crushed} people were";
+            Log($"{t.SiteName.Substring(0, 1).ToUpperInvariant()}{t.SiteName.Substring(1)} has collapsed! {crushed} crushed under it. {t.Shaken} people nearby are fleeing in fright.", Severity.Danger);
+            ShowBanner("LIGHT TOWER COLLAPSED!", t.Crushed > 0 ? $"{crushed} crushed. Keep people away from the wreckage." : "Nobody was under it. Keep people away from the wreckage.", Severity.Danger);
+            foreach (var door in t.blockedDoors)
+                Log($"The wreckage is blocking {door.name}. Send a patrol to clear it ({FestivalVenue.DoorClearTime:0} s).", Severity.Warning);
+        }
+
+        /// <summary>Rubble on the wreck cells and the lighting rig at the far end (also rebuilt after loading a saved round).</summary>
+        void BuildTowerWreck(TowerCollapseIncident t)
+        {
             var rubble = new GameObject($"Wreck of {t.SiteName}").transform;
             rubble.SetParent(world, false);
             var steel = new Color(0.32f, 0.32f, 0.35f);
@@ -926,12 +948,6 @@ namespace CrushHour
             // The lighting rig at the far end.
             var end = FestivalVenue.CellCenter(t.wreck[^1]);
             AddPart(rubble, new Vector3(end.x, 0.5f, end.y), new Vector3(2f, 0.9f, 1.4f), new Color(1f, 0.85f, 0.35f));
-
-            string crushed = t.Crushed == 1 ? "1 person was" : $"{t.Crushed} people were";
-            Log($"{t.SiteName.Substring(0, 1).ToUpperInvariant()}{t.SiteName.Substring(1)} has collapsed! {crushed} crushed under it. {t.Shaken} people nearby are fleeing in fright.", Severity.Danger);
-            ShowBanner("LIGHT TOWER COLLAPSED!", t.Crushed > 0 ? $"{crushed} crushed. Keep people away from the wreckage." : "Nobody was under it. Keep people away from the wreckage.", Severity.Danger);
-            foreach (var door in t.blockedDoors)
-                Log($"The wreckage is blocking {door.name}. Send a patrol to clear it ({FestivalVenue.DoorClearTime:0} s).", Severity.Warning);
         }
 
         /// <summary>The fire spread this step: new flame cubes, and a feed line for new ember spot fires (at most every 6 s).</summary>
@@ -1490,7 +1506,6 @@ namespace CrushHour
             for (int i = 0; i < sim.count; i++)
                 if (sim.drunk[i]) drunkTotal++;
             stars = DifficultySettings.Stars(sim.count, finalSafe, finalInjured, finalTrapped, finalDrunkInside, drunkTotal, evacuationTime, evacuationTimeLimit);
-            MapProgress.Record(selectedMap, difficultySettings.difficulty, stars, finalScore);
 
             resultTitle = finalTrapped == 0 ? "Venue evacuated" : evacuationTime >= evacuationTimeLimit ? "Time's up" : "Evacuation stalled";
             if (gatesOpened == 0)
@@ -1512,6 +1527,7 @@ namespace CrushHour
             else
                 resultTip = "Clean evacuation! The crowd and the fire change every run. Try again.";
             Log($"{resultTitle}: {finalSafe} safe, {finalInjured} injured, {finalTrapped} still inside, {finalDrunkInside} drunk left inside.", stars >= 2 ? Severity.Good : Severity.Warning);
+            RecordCareerRound(); // career.json: best stars and score, totals, history (week 10)
         }
 
         // ================================================================ Player actions
@@ -2145,6 +2161,7 @@ namespace CrushHour
                 if (phase == Phase.Planning && !welcomeDismissed) DrawWelcome();
                 if (phase == Phase.Results) DrawResults();
                 if (pauseMenu) DrawPauseMenu();
+                DrawSaveNotice();
                 DrawArrivalFade(arrivalHandoffFade);
                 return;
             }
@@ -2166,6 +2183,7 @@ namespace CrushHour
             if (phase == Phase.Planning && !welcomeDismissed) DrawWelcome();
             if (phase == Phase.Results) DrawResults();
             if (pauseMenu) DrawPauseMenu();
+            DrawSaveNotice();
             DrawArrivalFade(arrivalHandoffFade);
         }
 
@@ -3302,7 +3320,7 @@ namespace CrushHour
             // Earned stars are saved separately for each map and difficulty.
             var starsRow = GUILayoutUtility.GetRect(10, 34, GUILayout.ExpandWidth(true));
             DrawMenuStars(new Rect(starsRow.center.x - 57, starsRow.y, 114, 30), stars, 32);
-            GUILayout.Label($"{MapTitle.ToUpperInvariant()}  |  {stars}/3 STARS  |  BEST {MapProgress.GetStars(selectedMap, difficultySettings.difficulty)}/3", starsCaptionStyle);
+            GUILayout.Label(CareerResultLine, starsCaptionStyle);
             GUILayout.Space(8);
 
             bool sideBySide = body.width >= 780f;

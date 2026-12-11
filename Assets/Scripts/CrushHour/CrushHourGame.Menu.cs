@@ -8,7 +8,7 @@ namespace CrushHour
         const string MapPref = "CrushHour.Map";
         const string OptionsPref = "CrushHour.Options.";
         const float MenuWidth = 1600f, MenuHeight = 900f;
-        enum MenuPage { Home, Maps, Difficulty, Options }
+        enum MenuPage { Home, Maps, Difficulty, Options, Career }
         MenuPage menuPage;
         VenueMap selectedMap;
         bool menuLaunchedGame, menuOptionsDirty;
@@ -28,6 +28,7 @@ namespace CrushHour
         GUIStyle menuBodyStyle, menuSmallStyle, menuEyebrowStyle, menuNumberStyle;
         GUIStyle menuButtonLabelStyle, menuWhiteButtonStyle, menuHomeActionStyle, menuHomeWhiteStyle;
         GUIStyle menuIndexStyle, menuWhiteIndexStyle, menuCenteredStyle, menuSliderStyle, menuThumbStyle;
+        GUIStyle menuHomeCompactStyle, menuHomeDetailStyle;
         Texture2D menuPaperArt, menuStar, menuSlant;
         Texture2D[] menuPreviews;
 
@@ -150,6 +151,8 @@ namespace CrushHour
             menuWhiteButtonStyle = OperationsText(display, 29, MenuPaper, true, TextAnchor.MiddleCenter);
             menuHomeActionStyle = OperationsText(display, 72, MenuInk, true, TextAnchor.MiddleLeft);
             menuHomeWhiteStyle = OperationsText(display, 72, MenuPaper, true, TextAnchor.MiddleLeft);
+            menuHomeCompactStyle = OperationsText(display, 46, MenuInk, true, TextAnchor.MiddleLeft);
+            menuHomeDetailStyle = OperationsText(body, 18, MenuMuted, alignment: TextAnchor.MiddleRight);
             menuIndexStyle = OperationsText(display, 38, MenuInk, true, TextAnchor.MiddleCenter);
             menuWhiteIndexStyle = OperationsText(display, 38, MenuPaper, true, TextAnchor.MiddleCenter);
             menuCenteredStyle = OperationsText(body, 17, MenuMuted, alignment: TextAnchor.MiddleCenter);
@@ -181,6 +184,7 @@ namespace CrushHour
                     case MenuPage.Maps: DrawMapMenu(); break;
                     case MenuPage.Difficulty: DrawDifficultyMenu(); break;
                     case MenuPage.Options: DrawOptionsMenu(); break;
+                    case MenuPage.Career: DrawCareerMenu(); break;
                     default: DrawHomeMenu(); break;
                 }
             }
@@ -216,18 +220,36 @@ namespace CrushHour
             GUI.Label(new Rect(43, 248, 735, 207), "HOUR", menuHeroAccentStyle);
             GUI.Label(new Rect(51, 440, 670, 47), "Keep the crowd safe.", menuCardTitleStyle);
             MenuFill(new Rect(48, 499, 674, 2), MenuInk);
-            if (DrawHomeCommand(new Rect(48, 526, 720, 112), "01", "START GAME", true))
+            if (DrawHomeCommand(new Rect(48, 512, 720, 88), "01", "START GAME", true))
                 deferred.Add(() => menuPage = MenuPage.Maps);
-            MenuFill(new Rect(48, 654, 674, 2), MenuInk);
-            if (DrawHomeCommand(new Rect(48, 664, 674, 80), "02", "OPTIONS", false))
+
+            // Week 10: CONTINUE (a saved round, see CrushHourGame.SaveLoad.cs) and the CAREER page, in compact rows.
+            var save = RoundSave.Peek();
+            float y = 612f;
+            int index = 2;
+            if (save != null)
+            {
+                MenuFill(new Rect(48, y - 6, 674, 2), MenuInk);
+                if (DrawHomeCommand(new Rect(48, y, 674, 54), $"{index++:00}", "CONTINUE", false, MenuStartSound, menuHomeCompactStyle, save.Summary))
+                    deferred.Add(ContinueFromMenu);
+                y += 60f;
+            }
+            MenuFill(new Rect(48, y - 6, 674, 2), MenuInk);
+            if (DrawHomeCommand(new Rect(48, y, 674, 54), $"{index++:00}", "CAREER", false, MenuSelectSound, menuHomeCompactStyle, $"{Career.TotalStars}/{Career.MaxStars} STARS"))
+                deferred.Add(() => menuPage = MenuPage.Career);
+            y += 60f;
+            MenuFill(new Rect(48, y - 6, 674, 2), MenuInk);
+            if (DrawHomeCommand(new Rect(48, y, 674, 54), $"{index++:00}", "OPTIONS", false, MenuSelectSound, menuHomeCompactStyle))
                 deferred.Add(() => menuPage = MenuPage.Options);
-            MenuFill(new Rect(48, 754, 674, 2), MenuInk);
-            if (DrawHomeCommand(new Rect(48, 766, 674, 76), "03", "QUIT", false, MenuBackSound))
+            y += 60f;
+            MenuFill(new Rect(48, y - 6, 674, 2), MenuInk);
+            if (DrawHomeCommand(new Rect(48, y, 674, 54), $"{index:00}", "QUIT", false, MenuBackSound, menuHomeCompactStyle))
                 deferred.Add(QuitFromMenu);
             MenuFill(new Rect(48, 858, 1504, 2), MenuInk);
         }
 
-        bool DrawHomeCommand(Rect rect, string index, string label, bool primary, string sound = MenuSelectSound)
+        bool DrawHomeCommand(Rect rect, string index, string label, bool primary, string sound = MenuSelectSound,
+            GUIStyle labelStyle = null, string detail = null)
         {
             bool hovered = rect.Contains(Event.current.mousePosition);
             if (primary) MenuSlant(rect, hovered ? MenuHoverRed : MenuRed);
@@ -235,7 +257,9 @@ namespace CrushHour
             Color divider = primary ? new Color(MenuPaper.r, MenuPaper.g, MenuPaper.b, 0.7f) : MenuRule;
             GUI.Label(new Rect(rect.x + 5, rect.y, 78, rect.height), index, primary ? menuWhiteIndexStyle : menuIndexStyle);
             MenuFill(new Rect(rect.x + 87, rect.y + 18, 2, rect.height - 36), divider);
-            GUI.Label(new Rect(rect.x + 116, rect.y - 1, rect.width - 145, rect.height), label, primary ? menuHomeWhiteStyle : menuHomeActionStyle);
+            GUI.Label(new Rect(rect.x + 116, rect.y - 1, rect.width - 145, rect.height), label, primary ? menuHomeWhiteStyle : labelStyle ?? menuHomeActionStyle);
+            if (!string.IsNullOrEmpty(detail))
+                GUI.Label(new Rect(rect.x + 330, rect.y, rect.width - 350, rect.height), detail, menuHomeDetailStyle);
             return MenuButtonSound(rect, hovered, GUI.Button(rect, GUIContent.none, GUIStyle.none), sound);
         }
 

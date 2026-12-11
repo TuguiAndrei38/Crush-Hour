@@ -38,42 +38,15 @@ namespace CrushHour
         public static MapDefinition Get(VenueMap map) => Maps[(int)Normalize(map)];
     }
 
-    /// <summary>Best results for each map and difficulty. Every map is available from the start.</summary>
+    /// <summary>
+    /// Best results for each map and difficulty, kept in the career file (<see cref="Career"/>). Every map is available
+    /// from the start. (Until week 10 these were PlayerPrefs keys; the career imports them once.)
+    /// </summary>
     public static class MapProgress
     {
-        public static int GetStars(VenueMap map, Difficulty difficulty) =>
-            Mathf.Clamp(PlayerPrefs.GetInt(Key(map, difficulty, "Stars"), 0), 0, 3);
+        public static int GetStars(VenueMap map, Difficulty difficulty) => Career.Stars(map, difficulty);
 
         /// <summary>Returns zero until the first round; recorded scores may be negative.</summary>
-        public static int GetBestScore(VenueMap map, Difficulty difficulty) =>
-            PlayerPrefs.GetInt(Key(map, difficulty, "Score"), 0);
-
-        public static void Record(VenueMap map, Difficulty difficulty, int stars, int score)
-        {
-            string starsKey = Key(map, difficulty, "Stars");
-            string scoreKey = Key(map, difficulty, "Score");
-            PlayerPrefs.SetInt(starsKey, Mathf.Max(GetStars(map, difficulty), Mathf.Clamp(stars, 0, 3)));
-            // An absent score is different from zero: the first result can be below zero.
-            if (!PlayerPrefs.HasKey(scoreKey) || score > PlayerPrefs.GetInt(scoreKey))
-                PlayerPrefs.SetInt(scoreKey, score);
-            PlayerPrefs.Save();
-        }
-
-        static string Key(VenueMap map, Difficulty difficulty, string result)
-        {
-            string mapId = MapCatalog.Normalize(map) switch
-            {
-                VenueMap.CityStadium => "CityStadium",
-                VenueMap.MetroConcourse => "MetroConcourse",
-                _ => "SummerFestival",
-            };
-            string difficultyId = (Difficulty)Mathf.Clamp((int)difficulty, 0, 2) switch
-            {
-                Difficulty.Easy => "Easy",
-                Difficulty.Hard => "Hard",
-                _ => "Medium",
-            };
-            return $"CrushHour.Progress.{mapId}.{difficultyId}.{result}";
-        }
+        public static int GetBestScore(VenueMap map, Difficulty difficulty) => Career.BestScore(map, difficulty);
     }
 }

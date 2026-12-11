@@ -66,12 +66,13 @@ namespace CrushHour
         /// <summary>Picks day or night for this level and lights the scene for it. Call after the venue views and the landscape exist.</summary>
         void ApplyTimeOfDay()
         {
-            timeOfDay = timeOfDayChoice switch
+            timeOfDay = forcedTimeOfDay ?? timeOfDayChoice switch // a loaded round keeps its day or night
             {
                 1 => TimeOfDay.Day,
                 2 => TimeOfDay.Night,
                 _ => Random.value < 0.5f ? TimeOfDay.Day : TimeOfDay.Night,
             };
+            forcedTimeOfDay = null;
             CaptureSceneLighting();
             bool night = IsNight;
 
