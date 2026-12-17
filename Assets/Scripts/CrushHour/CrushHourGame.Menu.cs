@@ -9,6 +9,8 @@ namespace CrushHour
         const string OptionsPref = "CrushHour.Options.";
         const float MenuWidth = 1600f, MenuHeight = 900f;
         enum MenuPage { Home, Maps, Difficulty, Options }
+        enum Launch { Menu, Scenario, Tutorial }
+        static Launch nextLaunch;
         MenuPage menuPage;
         VenueMap selectedMap;
         bool menuLaunchedGame, menuOptionsDirty;
@@ -79,23 +81,46 @@ namespace CrushHour
 
         void PlayFromMenu()
         {
+            if (!MapProgress.TutorialComplete)
+            {
+                menuPage = MenuPage.Maps;
+                return;
+            }
             selectedMap = MapCatalog.Normalize(selectedMap);
             PlayerPrefs.SetInt(MapPref, (int)selectedMap);
             PlayerPrefs.SetInt(DifficultyPref, (int)difficulty);
             PlayerPrefs.Save();
-            speedIndex = 0;
-            welcomeDismissed = false;
-            // Every map is played from the control room. Load that scene unless we're already in it; it reads the
-            // map and difficulty saved above and opens with that venue's arrivals.
+            LaunchFromMenu(Launch.Scenario);
+        }
+
+        void PlayTutorial() => LaunchFromMenu(Launch.Tutorial);
+
+        void LaunchFromMenu(Launch launch)
+        {
             if (!InControlRoom && Application.CanStreamedLevelBeLoaded(ControlRoomScene))
             {
-                skipMenuOnce = launchedFromMenu = true;
+                nextLaunch = launch;
                 UnityEngine.SceneManagement.SceneManager.LoadScene(ControlRoomScene);
                 return;
             }
             if (!InControlRoom) Debug.LogWarning($"Crush Hour: scene {ControlRoomScene} isn't in Build Settings (Tools > Crush Hour > Create Control Room Scene); playing top-down here.");
-            menuLaunchedGame = true;
-            NewGame();
+            StartSession(launch);
+        }
+
+        // Same entry point for a scene load and another shift at the current desk.
+        void StartSession(Launch launch)
+        {
+            if (launch == Launch.Scenario && !MapProgress.TutorialComplete) launch = Launch.Menu;
+            menuLaunchedGame = launch != Launch.Menu;
+            speedIndex = 0;
+            welcomeDismissed = false;
+            if (launch == Launch.Tutorial)
+            {
+                BeginTutorial();
+                return;
+            }
+            NewGame(playArrivals: launch == Launch.Scenario);
+            if (launch == Launch.Menu) OpenMenu();
         }
 
         void QuitFromMenu()
@@ -239,8 +264,11 @@ namespace CrushHour
 
         void DrawMapMenu()
         {
-            GUI.Label(new Rect(48, 100, 1450, 84), "SELECT A SCENARIO", menuTitleStyle);
-            GUI.Label(new Rect(51, 184, 1450, 33), "Choose a venue dossier. All three maps are available to command.", menuBodyStyle);
+            bool unlocked = MapProgress.TutorialComplete;
+            GUI.Label(new Rect(48, 100, 1450, 84), unlocked ? "SELECT A SCENARIO" : "CONTROL ROOM TUTORIAL", menuTitleStyle);
+            GUI.Label(new Rect(51, 184, 1450, 33), unlocked
+                ? "Choose a venue, then select your difficulty."
+                : "Complete one guided drill to unlock all three venues and every difficulty.", menuBodyStyle);
             EnsureMenuPreviews();
             // Same flow as the difficulty page: a card's button only selects it (red border and SELECTED badge), and
             // the red button at the bottom right moves on to the difficulty.
@@ -248,11 +276,12 @@ namespace CrushHour
             {
                 var map = MapCatalog.Maps[i];
                 var card = new Rect(48 + i * 512, 236, 480, 478);
-                bool selected = map.Id == selectedMap;
+                bool selected = unlocked && map.Id == selectedMap;
                 DrawMenuDossier(card, selected);
                 var preview = new Rect(card.x + 20, card.y + 22, 440, 190);
                 MenuFill(preview, new Color(0.88f, 0.88f, 0.83f, 0.75f));
                 GUI.DrawTexture(preview, menuPreviews[i], ScaleMode.ScaleToFit);
+                if (!unlocked) MenuFill(preview, new Color(MenuPaper.r, MenuPaper.g, MenuPaper.b, 0.45f));
                 GUI.Label(new Rect(preview.x + 9, preview.y + 7, 175, 30), $"VENUE 0{i + 1}", menuEyebrowStyle);
                 if (selected)
                 {
@@ -267,16 +296,28 @@ namespace CrushHour
                     GUI.Label(new Rect(dx, card.y + 356, 142, 26), ((Difficulty)d).ToString().ToUpperInvariant(), menuCenteredStyle);
                     DrawMenuStars(new Rect(dx, card.y + 382, 142, 33), MapProgress.GetStars(map.Id, (Difficulty)d), 26);
                 }
-                if (OperationsButton(new Rect(card.x + 24, card.y + 426, 432, 36), selected ? "VENUE SELECTED" : "SELECT VENUE", selected))
+                var action = new Rect(card.x + 24, card.y + 426, 432, 36);
+                if (!unlocked)
+                {
+                    MenuFill(action, MenuMuted);
+                    GUI.Label(action, "LOCKED", menuWhiteButtonStyle);
+                }
+                else if (OperationsButton(action, selected ? "VENUE SELECTED" : "SELECT VENUE", selected))
                 {
                     VenueMap chosen = map.Id;
                     deferred.Add(() => selectedMap = chosen);
                 }
             }
-            GUI.Label(new Rect(315, 752, 710, 82),
-                "Three stars per difficulty.\nYour best stars and score are saved for every venue.", menuSmallStyle);
-            if (OperationsButton(new Rect(1072, 754, 480, 66), "NEXT  /  DIFFICULTY  >", true))
-                deferred.Add(() => menuPage = MenuPage.Difficulty);
+            GUI.Label(new Rect(48, 758, 682, 68), unlocked
+                ? "Three stars per difficulty.\nYour best stars and score are saved for every venue."
+                : "Practice using the cameras and directing your team.\nTraining does not affect your scores or stars.", menuSmallStyle);
+            if (unlocked && OperationsButton(new Rect(752, 754, 296, 66), "REPLAY TUTORIAL"))
+                deferred.Add(PlayTutorial);
+            if (OperationsButton(new Rect(1072, 754, 480, 66), unlocked ? "NEXT  /  DIFFICULTY  >" : "START TUTORIAL  >", true))
+            {
+                if (unlocked) deferred.Add(() => menuPage = MenuPage.Difficulty);
+                else deferred.Add(PlayTutorial);
+            }
             DrawMenuBackButton();
         }
 

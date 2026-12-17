@@ -100,7 +100,7 @@ namespace CrushHour
 
         void DrainRadio(float percent)
         {
-            if (!BatteryOn || phase != Phase.Live) return;
+            if (!BatteryOn || phase != Phase.Live || TutorialActive) return;
             radioBattery.Add(-percent);
         }
 
@@ -141,7 +141,7 @@ namespace CrushHour
         void UpdateBattery()
         {
             if (!BatteryOn) return;
-            float dt = phase == Phase.Live && !paused ? Time.deltaTime * Speeds[speedIndex] : 0f;
+            float dt = phase == Phase.Live && !paused && !TutorialActive ? Time.deltaTime * Speeds[speedIndex] : 0f;
             if (dt > 0f)
             {
                 if (controlRoom.RadioDocked && !controlRoom.PowerOut) radioBattery.Add(ChargePerSecond * dt);

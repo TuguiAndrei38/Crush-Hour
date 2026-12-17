@@ -22,7 +22,7 @@ namespace CrushHour
         readonly List<Vector2> tiredPatrolPositions = new();
         float listenScanTimer;
 
-        bool StaminaOn => InControlRoom;
+        bool StaminaOn => InControlRoom && !TutorialActive;
         bool Tired(Unit u) => StaminaOn && u.role == Role.Patrolman && u.stamina < TiredBelow;
         bool Exhausted(Unit u) => StaminaOn && u.role == Role.Patrolman && u.stamina <= 0f && !u.onBreak;
 

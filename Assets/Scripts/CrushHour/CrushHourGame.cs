@@ -216,8 +216,6 @@ namespace CrushHour
         bool InControlRoom => controlRoom != null;
         /// <summary>Scene the start menu's PLAY loads for every map.</summary>
         public const string ControlRoomScene = "CrushHourControlRoom";
-        /// <summary>Set by PLAY before it loads the control room scene: open straight in Planning, with the menu's settings.</summary>
-        static bool skipMenuOnce, launchedFromMenu;
         Transform world;
         Mesh cubeMesh;
         RenderParams[] agentRenderParams;
@@ -305,10 +303,9 @@ namespace CrushHour
             difficulty = (Difficulty)Mathf.Clamp(PlayerPrefs.GetInt(DifficultyPref, (int)Difficulty.Medium), 0, 2);
             LoadMenuPreferences();
             LoadPersonModels();
-            if (skipMenuOnce) menuLaunchedGame = launchedFromMenu;
-            NewGame(playArrivals: skipMenuOnce);
-            if (skipMenuOnce) skipMenuOnce = false;
-            else OpenMenu();
+            var launch = nextLaunch;
+            nextLaunch = Launch.Menu;
+            StartSession(launch);
         }
 
         void OnDestroy()
@@ -381,13 +378,14 @@ namespace CrushHour
             log.Clear();
             lastWarning.Clear();
 
-            seed = Environment.TickCount & int.MaxValue;
+            seed = TutorialActive ? TutorialSeed : Environment.TickCount & int.MaxValue;
             rng = new System.Random(seed);
             venue = new FestivalVenue(selectedMap);
             EnsureMenuPreviews(venue); // The replay uses this clean floor plan, before any incident changes the venue.
             difficultySettings = DifficultySettings.For(difficulty);
-            crowd.agentCount = !menuLaunchedGame && crowdSizeOverride > 0 ? Mathf.Max(100, crowdSizeOverride) : difficultySettings.playerCount;
-            crowd.drunkFraction = difficultySettings.drunkFraction;
+            crowd.agentCount = TutorialActive ? TutorialCrowdSize : difficultySettings.playerCount;
+            if (!menuLaunchedGame && crowdSizeOverride > 0) crowd.agentCount = Mathf.Max(100, crowdSizeOverride);
+            crowd.drunkFraction = TutorialActive ? 0.04f : difficultySettings.drunkFraction;
             sim = new CrowdSimulation(crowd, venue, rng);
             var bounds = new Bounds(new Vector3(W * 0.5f, 1f, H * 0.5f), new Vector3(W, 4f, H));
             crowdRenderer = new CrowdRenderer(sim, cubeMesh, agentRenderParams, personModels, bounds, rng) { ShowMarkers = stateMarkers };
@@ -424,7 +422,7 @@ namespace CrushHour
                 ResetControlRoomPower();
                 controlRoom.SetupCctv(venue);
                 SetupMinimapMarkers();
-                SetupEvening(); // late arrivals queue at the entrances
+                if (!TutorialActive) SetupEvening(); // late arrivals queue at the entrances
             }
             SetupBattery(); // control room: the walkie-talkie battery (null elsewhere)
             SetupMedical(); // control room: injured care, medical kits, ambulances
@@ -686,8 +684,9 @@ namespace CrushHour
                 if (steps == MaxStepsPerFrame) simAccumulator = 0f; // can't keep up: run slower rather than spiral
             }
 
+            if (TutorialActive && !paused) UpdateTutorial();
             UpdateViews();
-            if (phase == Phase.Results) AdvanceDebriefPlayback(Time.unscaledDeltaTime);
+            if (phase == Phase.Results && !TutorialActive) AdvanceDebriefPlayback(Time.unscaledDeltaTime);
             UpdateFloodlights();
             UpdateSmoke(paused ? 0f : phase == Phase.Results ? Time.deltaTime : Time.deltaTime * Speeds[speedIndex]);
             crowdRenderer.ShowMarkers = stateMarkers;
@@ -695,7 +694,7 @@ namespace CrushHour
             if (InControlRoom)
             {
                 controlRoom.lookEnabled = !paused && (phase == Phase.Live || (phase == Phase.Planning && welcomeDismissed));
-                UpdateControlRoomPower();
+                if (!TutorialActive) UpdateControlRoomPower();
                 UpdateControlRoomFeeds();
             }
         }
@@ -725,7 +724,7 @@ namespace CrushHour
 
             venue.UpdateDoorFields(3);
             if (phase == Phase.Live) UpdateInvestigations(dt);
-            if (incidentStarted && evacuationTime == 0f) turningPoint.Record(0f, sim);
+            if (!TutorialActive && incidentStarted && evacuationTime == 0f) turningPoint.Record(0f, sim);
             MoveUnits(dt);
             UpdateEscorts(dt);
             UpdateCameraTasks(dt);
@@ -744,6 +743,7 @@ namespace CrushHour
             UpdateMegaphones(dt);
             bool wasPlaying = !sim.ShowStopped;
             evacuationTime += dt;
+            if (TutorialActive) return; // Finish on the last objective, without scoring or a timeout.
             turningPoint.Record(evacuationTime, sim);
             CheckWarnings(dt);
             if (wasPlaying && sim.ShowStopped)
@@ -800,7 +800,7 @@ namespace CrushHour
         /// <summary>Planning only: switches difficulty (saved) and starts a new game with its crowd.</summary>
         void SetDifficulty(Difficulty d)
         {
-            if (phase != Phase.Planning) return;
+            if (phase != Phase.Planning || TutorialActive) return;
             difficulty = d;
             PlayerPrefs.SetInt(DifficultyPref, (int)d);
             PlayerPrefs.Save();
@@ -812,6 +812,11 @@ namespace CrushHour
         void StartShow()
         {
             if (phase != Phase.Planning) return;
+            if (TutorialActive)
+            {
+                StartTutorialShow();
+                return;
+            }
             phase = Phase.Live;
             welcomeDismissed = true;
             // A random round for the chosen difficulty: disasters, blocked exits, chained tower collapses.
@@ -1247,6 +1252,7 @@ namespace CrushHour
         /// <summary>Starts an escort: the unit takes the drunk person now if within 3 m, otherwise walks to them first.</summary>
         void StartEscort(int unitIndex, int person)
         {
+            if (TutorialActive && tutorialStep != TutorialStep.Escort) return;
             var u = units[unitIndex];
             if (RefuseExhausted(u)) return;
             CancelEscort(u);
@@ -1516,6 +1522,7 @@ namespace CrushHour
 
         void SetTool(Tool newTool)
         {
+            if (newTool == Tool.Barrier && TutorialActive && tutorialStep != TutorialStep.Barrier) return;
             tool = newTool;
             CancelDrag();
             if (tool == Tool.Barrier) selectedUnit = -1;
@@ -1564,7 +1571,7 @@ namespace CrushHour
             _ => new Vector2(u.facing.y, -u.facing.x),
         };
 
-        bool ZoneAlerted(int region) => incidentStarted || earlyOrderRegions.Contains(region);
+        bool ZoneAlerted(int region) => incidentStarted || earlyOrderRegions.Contains(region) || tutorialStep == TutorialStep.Evacuate;
 
         bool CanOrderZone(Unit u) =>
             phase == Phase.Live && u.homeRegion >= 0 && ZoneAlerted(u.homeRegion) && regionOrderCooldown[u.homeRegion] <= 0f;
@@ -1585,6 +1592,7 @@ namespace CrushHour
             regionOrderCooldown[u.homeRegion] = RegionOrderCooldown;
             u.orderDoor = door;
             UpdateOrderArrow(u);
+            if (tutorialStep == TutorialStep.Evacuate && door >= 0) BeginTutorialEvacuation();
             if (door >= 0)
                 Log($"{region.Label} patrol: evacuating via {venue.doors[door].name} ({people} people, {side.ToString().ToLowerInvariant()})", Severity.Good);
             else
@@ -1705,13 +1713,17 @@ namespace CrushHour
             return best;
         }
 
+        bool CanPlaceBarrierAt(int cell) => venue.cells[cell] == CellType.Open &&
+            (!TutorialActive || venue.DoorNear(cell, 3) == null);
+
         void PlaceBarrierLine(int from, int to)
         {
+            if (TutorialActive && tutorialStep != TutorialStep.Barrier) return;
             bool outOfBudget = false;
             bool runsNorthSouth = Mathf.Abs(to / W - from / W) > Mathf.Abs(to % W - from % W);
             foreach (int c in LineCells(from, to))
             {
-                if (venue.cells[c] != CellType.Open) continue;
+                if (!CanPlaceBarrierAt(c)) continue;
                 if (barriersUsed >= BarrierBudget)
                 {
                     outOfBudget = true;
@@ -1721,6 +1733,7 @@ namespace CrushHour
                 sim.Evict(c, venue);
                 barrierViews[c] = BuildBarrierView(c, runsNorthSouth);
                 barriersUsed++;
+                if (TutorialActive && barriersUsed >= TutorialBarrierLimit) break;
             }
             if (outOfBudget) Log($"Out of barriers ({BarrierBudget} sections). Right-click a barrier to pick it up.", Severity.Warning);
         }
@@ -1780,6 +1793,7 @@ namespace CrushHour
                 if (keyboard.escapeKey.wasPressedThisFrame) MenuBack();
                 return;
             }
+            if (TutorialActive && HandleTutorialKeys(keyboard)) return;
             if (keyboard.rKey.wasPressedThisFrame && !(InControlRoom && controlRoom.Focused))   // in focus, R resets the camera (PTZ)
             {
                 if (phase == Phase.Results) RetryCurrentLevel();
@@ -2127,6 +2141,11 @@ namespace CrushHour
                 DrawArrivalSequence();
                 return;
             }
+            if (tutorialStep == TutorialStep.Complete)
+            {
+                DrawTutorialComplete();
+                return;
+            }
             if (Event.current.type == EventType.Layout) orderPanelUnit = SelectedPatrol() != null ? selectedUnit : -1;
             if (Event.current.type == EventType.Repaint && !paused) feedClock += Time.unscaledDeltaTime * (phase == Phase.Live ? Speeds[speedIndex] : 1f);
 
@@ -2139,6 +2158,7 @@ namespace CrushHour
                 DrawFieldReports();
                 DrawHoverInfo();   // next to the crosshair / cursor when it's on a screen
                 DrawRadio();
+                if (TutorialActive) DrawTutorial();
                 if (phase == Phase.Planning && !welcomeDismissed) DrawWelcome();
                 if (phase == Phase.Results) DrawResults();
                 DrawArrivalFade(arrivalHandoffFade);
@@ -2159,6 +2179,7 @@ namespace CrushHour
             DrawBanner();
             DrawFieldReports();
             DrawHoverInfo();
+            if (TutorialActive) DrawTutorial();
             if (phase == Phase.Planning && !welcomeDismissed) DrawWelcome();
             if (phase == Phase.Results) DrawResults();
             DrawArrivalFade(arrivalHandoffFade);
@@ -2572,7 +2593,8 @@ namespace CrushHour
             x += 16;
             if (phase == Phase.Planning)
             {
-                if (SpeedButton(new Rect(x, 14, 104, 32), "MAIN MENU", false)) deferred.Add(OpenMenu);
+                if (SpeedButton(new Rect(x, 14, 104, 32), "MAIN MENU", false))
+                    deferred.Add(TutorialActive ? LeaveTutorial : OpenMenu);
                 x += 118;
             }
 
@@ -2596,7 +2618,7 @@ namespace CrushHour
             right = sx - 18;
 
             // Evacuation clock, left of the speed buttons.
-            if (phase == Phase.Live && incidentStarted)
+            if (phase == Phase.Live && incidentStarted && !TutorialActive)
             {
                 float barWidth = Mathf.Clamp(right - x - 360, 60, 150);
                 float tx = right - barWidth;
@@ -2617,6 +2639,11 @@ namespace CrushHour
             string tab, line;
             switch (phase)
             {
+                case Phase.Planning when TutorialActive:
+                case Phase.Live when TutorialActive:
+                    tab = "TRAINING DRILL";
+                    line = "No time limit";
+                    break;
                 case Phase.Planning:
                     tab = "PLANNING — SET UP YOUR TEAM";
                     line = "Place patrols and barriers, then open the venue. F1/F2/F3: difficulty.";
@@ -3165,9 +3192,12 @@ namespace CrushHour
             {
                 int free = 0;
                 foreach (int c in LineCells(dragStartCell, cell))
-                    if (venue.cells[c] == CellType.Open) free++;
-                text = $"{free} barrier sections ({BarrierBudget - barriersUsed} left)";
+                    if (CanPlaceBarrierAt(c)) free++;
+                text = TutorialActive ? $"{Mathf.Min(free, TutorialBarrierLimit)} practice sections"
+                    : $"{free} barrier sections ({BarrierBudget - barriersUsed} left)";
             }
+            else if (tutorialStep == TutorialStep.Barrier && tool == Tool.Barrier)
+                text = CanPlaceBarrierAt(cell) ? "Click to place a barrier" : "Choose open ground away from the exits";
             else if (hovered >= 0) text = $"<b>{units[hovered].Name}</b>\n{RoleDescription(units[hovered].role)}";
             else if (sim.NearestDrunk(ground, 1.2f) is int drunkPerson && drunkPerson >= 0)
             {
@@ -3193,7 +3223,7 @@ namespace CrushHour
                                      (venue.smoke[cell] > 0.1f ? $"\nSmoke {venue.smoke[cell] * 100f:0}%" + (venue.smoke[cell] > crowd.smokeHarmLevel ? $" <color=#{Hex(Red)}><b>TOXIC</b></color>" : "") : "") +
                                      (KnownGasAt(cell) ? $"\nGas {venue.gas[cell] * 100f:0}%" + (venue.gas[cell] > crowd.gasHarmLevel ? $" <color=#{Hex(Red)}><b>POISONOUS</b></color>" : "") : ""),
                     CellType.Fire => "Fire",
-                    CellType.Barrier => "Barrier (right-click with the Barrier tool to remove)",
+                    CellType.Barrier => TutorialActive ? "Practice barrier" : "Barrier (right-click with the Barrier tool to remove)",
                     CellType.Outside => "Outside: safe",
                     _ => venue.DescribeLocation(cell),
                 };

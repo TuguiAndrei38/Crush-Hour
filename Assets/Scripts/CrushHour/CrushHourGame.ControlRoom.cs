@@ -183,6 +183,7 @@ namespace CrushHour
         /// <summary>Zones (tint + number), one marker per unit, per exit and per incident; under the world, so NewGame clears them.</summary>
         void SetupMinimapMarkers()
         {
+            minimapTimer = 0f;
             unitMarkers.Clear();
             unitMarkerRenderers.Clear();
             doorMarkers.Clear();
@@ -236,7 +237,7 @@ namespace CrushHour
 
             foreach (var door in venue.doors)
             {
-                var marker = MinimapMarker(PrimitiveType.Cube, MinimapOpen, new Vector3(3.5f, 0.3f, 3.5f));
+                var marker = MinimapMarker(PrimitiveType.Cube, door.IsOpen ? MinimapOpen : MinimapClosed, new Vector3(3.5f, 0.3f, 3.5f));
                 marker.transform.position = new Vector3(door.Center.x, 4.5f, door.Center.y);
                 marker.name = door.name;
                 doorMarkers.Add(marker.GetComponent<Renderer>());

@@ -23,7 +23,7 @@ namespace CrushHour
             public Camera source;            // the camera whose picture is on it
             public Vector3[] triangles;      // world positions, 3 per triangle
             public Vector2[] uvs;
-            public Vector3 center, normal, up;
+            public Vector3 center, normal, up, right;
             public float width, height;
         }
 
@@ -37,6 +37,7 @@ namespace CrushHour
         /// <summary>In focus on a screen: cursor free, clicks go to the picture.</summary>
         public bool Focused { get; private set; }
         public ScreenSurface FocusedScreen { get; private set; }
+        internal ScreenSurface MinimapSurface => screens.Find(screen => screen.kind == ScreenKind.Minimap);
         /// <summary>The operator can point at things (free look or focus).</summary>
         public bool PointerActive => lookEnabled && !PowerOut && !OnFoot && OperatorCamera != null;
         /// <summary>Where the pointer is, in screen pixels: the crosshair (centre) in free look, the mouse in focus.</summary>
@@ -117,6 +118,7 @@ namespace CrushHour
             Vector3 dPdu = (e1 * d2.y - e2 * d1.y) / det, dPdv = (e2 * d1.x - e1 * d2.x) / det;
             surface.width = dPdu.magnitude;
             surface.height = dPdv.magnitude;
+            surface.right = dPdu.normalized;
             surface.up = dPdv.normalized;
             surface.center = p0 + (0.5f - t0.x) * dPdu + (0.5f - t0.y) * dPdv;
             var normal = Vector3.Cross(dPdu, dPdv).normalized;
@@ -291,6 +293,7 @@ namespace CrushHour
             focusPos = screen.center + screen.normal * distance;
             focusRot = Quaternion.LookRotation(-screen.normal, screen.up);
             FocusedScreen = screen;
+            if (screen.kind == ScreenKind.Minimap) nextMinimapRender = 0f;
             Focused = true;
         }
 

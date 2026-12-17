@@ -203,13 +203,14 @@ namespace CrushHour
             AddMedicalCommands(unitIndex); // TREAT INJURED (week 9)
 
             bool escorting = u.escortPhase == EscortPhase.Escorting;
+            bool escortLocked = TutorialActive && tutorialStep != TutorialStep.Escort;
             radioItems.Add(new RadioItem
             {
                 label = "ESCORT DRUNK",
                 sub = "nearest one",
                 color = new Color(0.6f, 0.85f, 1f),
-                enabled = !escorting && sim.DrunkInsideCount > 0,
-                reason = escorting ? "already escorting" : sim.DrunkInsideCount == 0 ? "no drunks left" : null,
+                enabled = !escortLocked && !escorting && sim.DrunkInsideCount > 0,
+                reason = escortLocked ? "outside this step" : escorting ? "already escorting" : sim.DrunkInsideCount == 0 ? "no drunks left" : null,
                 action = () =>
                 {
                     EscortNearestDrunk(unitIndex);

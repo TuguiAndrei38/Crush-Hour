@@ -26,6 +26,13 @@ namespace CrushHour
         AudioClip breakerClick;
         Vector3 parkedSeat = EyePos;
         bool serviceDoorOpen;
+        internal bool OnBalcony => seat.z > 9.45f;
+        internal bool ServiceDoorOpen => serviceDoorOpen;
+        // Lead the player through the opening, past the point where the door would be behind them.
+        internal Vector3 ServiceDoorPosition => Root.TransformPoint(serviceDoorOpen
+            ? DoorTarget + Vector3.forward * (OnBalcony ? -1f : 1f) : DoorTarget);
+        internal Vector3 BreakerPosition => Root.TransformPoint(BreakerTarget);
+        internal Vector3 SeatPosition => Root.TransformPoint(parkedSeat);
         float serviceDoorAngle, breakerProgress, breakerAngle;
         string powerPrompt;
         GUIStyle powerPromptStyle;

@@ -51,6 +51,12 @@ namespace CrushHour
 
         void OnControlRoomPowerRestored()
         {
+            if (tutorialStep == TutorialStep.Breaker)
+            {
+                tutorialStep = TutorialStep.Return;
+                PlayRadioClick();
+                return;
+            }
             if (powerCycle == null || !powerCycle.Restore()) return;
             Log("Breaker reset. Cameras and room lights restored.", Severity.Good);
             ShowBanner("POWER RESTORED", "Cameras are back online. Return to the desk; the radio remained available.", Severity.Good);

@@ -314,7 +314,16 @@ namespace CrushHour
                 foreach (var feed in feeds) feed.visible = true;
                 wallVisible = minimapVisible = true;
             }
-            int used = UpdateWallAndMinimap(clock) ? 1 : 0;
+            // Reserve a render for the map the operator is using, even at one camera per frame.
+            int budget = Mathf.Max(1, rendersPerFrame);
+            bool mapDue = minimapCamera != null && FocusedScreen?.kind == ScreenKind.Minimap &&
+                          Time.unscaledTime >= nextMinimapRender;
+            int used = 0;
+            if (mapDue && budget == 1)
+            {
+                if (wallCamera != null) wallCamera.enabled = false;
+            }
+            else if (UpdateWallAndMinimap(clock)) used++;
             int minutes = (int)clock / 60, seconds = (int)clock % 60;
             bool blink = Mathf.Repeat(Time.unscaledTime, 0.5f) < 0.25f;
             bool slowBlink = Mathf.Repeat(Time.unscaledTime, 1f) < 0.5f;
@@ -326,7 +335,6 @@ namespace CrushHour
             foreach (var feed in feeds) feed.camera.enabled = false;
             if (minimapCamera != null) minimapCamera.enabled = false;
 
-            int budget = Mathf.Max(1, rendersPerFrame);
             while (used < budget)
             {
                 Feed best = null;
@@ -336,7 +344,8 @@ namespace CrushHour
                     float due = feed.nextRender + (feed.visible ? 0f : hidden);
                     if (!feed.camera.enabled && due <= bestDue) { best = feed; bestDue = due; }
                 }
-                if (minimapCamera != null && !minimapCamera.enabled && nextMinimapRender + (minimapVisible ? 0f : hidden) <= bestDue)
+                if (minimapCamera != null && !minimapCamera.enabled &&
+                    (mapDue || nextMinimapRender + (minimapVisible ? 0f : hidden) <= bestDue))
                 {
                     minimapCamera.enabled = true;
                     nextMinimapRender = now + 1f / Mathf.Max(1f, minimapRefresh);

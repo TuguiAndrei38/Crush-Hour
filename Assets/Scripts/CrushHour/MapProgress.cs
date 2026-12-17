@@ -38,9 +38,19 @@ namespace CrushHour
         public static MapDefinition Get(VenueMap map) => Maps[(int)Normalize(map)];
     }
 
-    /// <summary>Best results for each map and difficulty. Every map is available from the start.</summary>
+    /// <summary>Completing the tutorial opens all venues. Each map and difficulty keeps its own records.</summary>
     public static class MapProgress
     {
+        const string TutorialKey = "CrushHour.Progress.TutorialComplete";
+
+        public static bool TutorialComplete => PlayerPrefs.GetInt(TutorialKey, 0) == 1;
+
+        public static void CompleteTutorial()
+        {
+            PlayerPrefs.SetInt(TutorialKey, 1);
+            PlayerPrefs.Save();
+        }
+
         public static int GetStars(VenueMap map, Difficulty difficulty) =>
             Mathf.Clamp(PlayerPrefs.GetInt(Key(map, difficulty, "Stars"), 0), 0, 3);
 
