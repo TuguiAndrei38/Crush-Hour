@@ -59,6 +59,14 @@ namespace CrushHour
             return true;
         }
 
+        /// <summary>Tutorial: a breaker trip in <paramref name="seconds"/> (the warning first), whatever the schedule said.</summary>
+        public void ScheduleIn(float seconds)
+        {
+            State = PowerSupplyState.Online;
+            OutageCount = 0;
+            SecondsRemaining = Math.Max(0.1f, seconds);
+        }
+
         /// <summary>End the round or disable this mechanic without scheduling another outage.</summary>
         public void Cancel()
         {

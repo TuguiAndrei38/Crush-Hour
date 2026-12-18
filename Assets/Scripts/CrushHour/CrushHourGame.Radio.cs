@@ -156,6 +156,7 @@ namespace CrushHour
                     action = () => OpenCommands(index),
                 });
             }
+            AddChildFoundReports(); // CHILD FOUND: closes a lost-child task once spotted on camera (week 11)
             AddPoliceCallItem();   // control room: CALL POLICE / REQUEST BACKUP (week 9)
             AddAmbulanceItem();    // control room: AMBULANCE → an open exit (week 9)
             AddCrewItem();         // control room: EXTRA GATE CREW for 60 s, paid from the budget (week 9)
@@ -323,11 +324,13 @@ namespace CrushHour
             if (radioStage == RadioStage.Closed || radioItems.Count == 0) return;
             var center = new Vector2(vw * 0.5f, vh * 0.5f);
             int n = radioItems.Count;
-            float radius = n > 8 ? 215f : 180f;
+            // Wide enough that neighbouring cards (164 px) never overlap: with 10+ slices they used to cover each other,
+            // so an order (PICK UP CHILD...) could be hidden under the next card. Then as big as the screen allows, up to 1.5×.
+            float radius = Mathf.Max(180f, 90f / Mathf.Sin(Mathf.PI / Mathf.Max(3, n)));
+            float scale = Mathf.Clamp((vh * 0.5f - 30f) / (radius + 34f), 0.8f, RadioScale);
             int selected = RadioSelection();
-            // Everything 1.5× bigger around the screen centre (cards, texts, hub): easier to read.
             var oldMatrix = GUI.matrix;
-            GUI.matrix = oldMatrix * Matrix4x4.TRS(new Vector3(center.x, center.y, 0f) * (1f - RadioScale), Quaternion.identity, new Vector3(RadioScale, RadioScale, 1f));
+            GUI.matrix = oldMatrix * Matrix4x4.TRS(new Vector3(center.x, center.y, 0f) * (1f - scale), Quaternion.identity, new Vector3(scale, scale, 1f));
 
             // dim the view a little and draw the hub
             Fill(new Rect(0, 0, vw, vh), new Color(0f, 0f, 0f, 0.25f));

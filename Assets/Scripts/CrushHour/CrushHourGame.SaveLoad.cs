@@ -57,7 +57,7 @@ namespace CrushHour
             "injuredAtPhaseStart", "rainUntil",
         };
 
-        bool CanSaveRound => phase == Phase.Live && sim != null && venue != null;
+        bool CanSaveRound => phase == Phase.Live && sim != null && venue != null && !InTutorial;
 
         // ================================================================ Saving
 

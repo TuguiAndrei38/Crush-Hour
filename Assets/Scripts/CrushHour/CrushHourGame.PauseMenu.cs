@@ -50,6 +50,13 @@ namespace CrushHour
             if (!pauseMenu) return false;
             if (phase != Phase.Live) { pauseMenu = false; return false; }
             if (keyboard.escapeKey.wasPressedThisFrame || keyboard.spaceKey.wasPressedThisFrame) ClosePauseMenu();
+            else if (InTutorial)
+            {
+                // Tutorial scenario: restart it, back to the list, or the main menu (nothing to save).
+                if (keyboard.rKey.wasPressedThisFrame) { pauseMenu = false; RestartTutorial(); }
+                else if (keyboard.tKey.wasPressedThisFrame) { pauseMenu = false; LeaveTutorial(true); }
+                else if (keyboard.mKey.wasPressedThisFrame) { pauseMenu = false; LeaveTutorial(false); }
+            }
             else if (keyboard.sKey.wasPressedThisFrame) SaveFromPauseMenu();
             else if (keyboard.qKey.wasPressedThisFrame) SaveAndQuitFromPauseMenu();
             else if (keyboard.rKey.wasPressedThisFrame) RestartFromPauseMenu();
@@ -59,6 +66,7 @@ namespace CrushHour
 
         void DrawPauseMenu()
         {
+            if (InTutorial) { DrawTutorialPauseMenu(); return; }
             var rect = Panel(BriefingCardRect(520f, 520f));
             Tab(rect.x, rect.y, "II — PAUSED", Yellow, Ink, Ink);
             float x = rect.x + 28, w = rect.width - 56, y = rect.y + 44;
@@ -80,6 +88,26 @@ namespace CrushHour
             y += 54;
             var save = RoundSave.Peek();
             GUI.Label(new Rect(x, y, w, 50), save != null ? $"Saved round: {save.savedAt}. Restarting or leaving without saving ends this round without a score." : "Restarting or leaving without saving ends this round without a score.", mutedStyle);
+        }
+
+        void DrawTutorialPauseMenu()
+        {
+            var rect = Panel(BriefingCardRect(520f, 400f));
+            Tab(rect.x, rect.y, "II — TUTORIAL", Yellow, Ink, Ink);
+            float x = rect.x + 28, w = rect.width - 56, y = rect.y + 44;
+            GUI.Label(new Rect(x, y, w, 40), tutorial.title, titleStyle);
+            y += 44;
+            GUI.Label(new Rect(x, y, w, 50), "Practice scenario: nothing here is scored or saved.", mutedStyle);
+            y += 62;
+            Fill(new Rect(x, y, w, 1f), MenuRule);
+            y += 14;
+            if (GUI.Button(new Rect(x, y, w, 48f), "RESUME  [ESC]", goodButtonStyle)) deferred.Add(ClosePauseMenu);
+            y += 58;
+            if (GUI.Button(new Rect(x, y, w, 44f), "RESTART SCENARIO  [R]", navyButtonStyle)) deferred.Add(() => { pauseMenu = false; RestartTutorial(); });
+            y += 54;
+            if (GUI.Button(new Rect(x, y, w, 44f), "BACK TO TUTORIALS  [T]", navyButtonStyle)) deferred.Add(() => { pauseMenu = false; LeaveTutorial(true); });
+            y += 54;
+            if (GUI.Button(new Rect(x, y, w, 44f), "MAIN MENU  [M]", navyButtonStyle)) deferred.Add(() => { pauseMenu = false; LeaveTutorial(false); });
         }
     }
 }

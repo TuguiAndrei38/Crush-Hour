@@ -17,7 +17,7 @@ namespace CrushHour
         /// <summary>Every frame: time spent playing (Planning and Live, not paused).</summary>
         void TickCareerClock()
         {
-            if ((phase == Phase.Planning || phase == Phase.Live) && !paused) careerClock += Time.unscaledDeltaTime;
+            if ((phase == Phase.Planning || phase == Phase.Live) && !paused && !InTutorial) careerClock += Time.unscaledDeltaTime;
         }
 
         void FlushCareerClock()
@@ -51,7 +51,7 @@ namespace CrushHour
         /// <summary>Restart / main menu from the pause menu: the round counts as abandoned.</summary>
         void RecordCareerAbandon()
         {
-            if (phase != Phase.Live) return;
+            if (phase != Phase.Live || InTutorial) return;
             FlushCareerClock();
             Career.RecordAbandoned();
         }

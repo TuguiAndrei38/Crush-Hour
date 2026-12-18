@@ -113,6 +113,7 @@ namespace CrushHour
         void RunRadioItem(RadioItem item)
         {
             bool order = radioStage != RadioStage.Target && !item.submenu;
+            if (order) radioOrdersSent++;   // the tutorial watches for the first order
             if (!order || !BatteryOn) { item.action?.Invoke(); return; }
             DrainRadio(OrderDrain);
             if (phase == Phase.Live && radioBattery.Fraction <= radioBattery.low)

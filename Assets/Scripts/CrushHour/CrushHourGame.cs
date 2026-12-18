@@ -305,6 +305,15 @@ namespace CrushHour
             LoadMenuPreferences();
             LoadPersonModels();
             if (skipMenuOnce) menuLaunchedGame = launchedFromMenu;
+            if (pendingTutorial.HasValue)
+            {
+                // TUTORIAL from the start menu in another scene: run the scenario here (CrushHourGame.Tutorial.cs).
+                var scenario = pendingTutorial.Value;
+                pendingTutorial = null;
+                skipMenuOnce = false;
+                BeginTutorial(scenario);
+                return;
+            }
             bool restored = false;
             if (pendingRoundLoad)
             {
@@ -386,13 +395,15 @@ namespace CrushHour
             log.Clear();
             lastWarning.Clear();
 
+            if (!tutorialBooting) tutorial = null; // any other new round ends a tutorial scenario
             seed = forcedSeed >= 0 ? forcedSeed : Environment.TickCount & int.MaxValue; // a loaded round rebuilds with its own seed
             forcedSeed = -1;
             rng = new System.Random(seed);
             venue = new FestivalVenue(selectedMap);
             EnsureMenuPreviews(venue); // The replay uses this clean floor plan, before any incident changes the venue.
             difficultySettings = DifficultySettings.For(difficulty);
-            crowd.agentCount = !menuLaunchedGame && crowdSizeOverride > 0 ? Mathf.Max(100, crowdSizeOverride) : difficultySettings.playerCount;
+            crowd.agentCount = tutorial != null ? TutorialCrowd
+                             : !menuLaunchedGame && crowdSizeOverride > 0 ? Mathf.Max(100, crowdSizeOverride) : difficultySettings.playerCount;
             crowd.drunkFraction = difficultySettings.drunkFraction;
             sim = new CrowdSimulation(crowd, venue, rng);
             var bounds = new Bounds(new Vector3(W * 0.5f, 1f, H * 0.5f), new Vector3(W, 4f, H));
@@ -432,7 +443,8 @@ namespace CrushHour
                 ResetControlRoomPower();
                 controlRoom.SetupCctv(venue);
                 SetupMinimapMarkers();
-                SetupEvening(); // late arrivals queue at the entrances
+                if (tutorial == null) SetupEvening(); // late arrivals queue at the entrances (not in a tutorial scenario)
+                else ResetEvening();
             }
             SetupBattery(); // control room: the walkie-talkie battery (null elsewhere)
             SetupMedical(); // control room: injured care, medical kits, ambulances
@@ -672,6 +684,7 @@ namespace CrushHour
             UpdateAudio();
             TickCareerClock();
             if (phase != Phase.Arrivals) HandleKeyboard();
+            UpdateTutorial();
             if (phase == Phase.Arrivals)
             {
                 UpdateArrivalSequence();
@@ -762,7 +775,7 @@ namespace CrushHour
             // they're trapped. Drunk people never leave on their own, so the round ends on the sober ones.
             evacuationProgress.Update(evacuationTime, dt, sim, venue);
             bool stalled = evacuationProgress.Stalled(evacuationTime, sim);
-            if (sim.SoberActiveCount == 0 || stalled || evacuationTime >= evacuationTimeLimit) EndGame();
+            if (tutorial == null && (sim.SoberActiveCount == 0 || stalled || evacuationTime >= evacuationTimeLimit)) EndGame(); // a tutorial ends with its last step
         }
 
         /// <summary>
@@ -2158,6 +2171,7 @@ namespace CrushHour
                 DrawFieldReports();
                 DrawHoverInfo();   // next to the crosshair / cursor when it's on a screen
                 DrawRadio();
+                DrawTutorialBubble();
                 if (phase == Phase.Planning && !welcomeDismissed) DrawWelcome();
                 if (phase == Phase.Results) DrawResults();
                 if (pauseMenu) DrawPauseMenu();

@@ -8,7 +8,7 @@ namespace CrushHour
         const string MapPref = "CrushHour.Map";
         const string OptionsPref = "CrushHour.Options.";
         const float MenuWidth = 1600f, MenuHeight = 900f;
-        enum MenuPage { Home, Maps, Difficulty, Options, Career }
+        enum MenuPage { Home, Maps, Difficulty, Options, Career, Tutorial }
         MenuPage menuPage;
         VenueMap selectedMap;
         bool menuLaunchedGame, menuOptionsDirty;
@@ -151,7 +151,7 @@ namespace CrushHour
             menuWhiteButtonStyle = OperationsText(display, 29, MenuPaper, true, TextAnchor.MiddleCenter);
             menuHomeActionStyle = OperationsText(display, 72, MenuInk, true, TextAnchor.MiddleLeft);
             menuHomeWhiteStyle = OperationsText(display, 72, MenuPaper, true, TextAnchor.MiddleLeft);
-            menuHomeCompactStyle = OperationsText(display, 46, MenuInk, true, TextAnchor.MiddleLeft);
+            menuHomeCompactStyle = OperationsText(display, 40, MenuInk, true, TextAnchor.MiddleLeft);
             menuHomeDetailStyle = OperationsText(body, 18, MenuMuted, alignment: TextAnchor.MiddleRight);
             menuIndexStyle = OperationsText(display, 38, MenuInk, true, TextAnchor.MiddleCenter);
             menuWhiteIndexStyle = OperationsText(display, 38, MenuPaper, true, TextAnchor.MiddleCenter);
@@ -185,6 +185,7 @@ namespace CrushHour
                     case MenuPage.Difficulty: DrawDifficultyMenu(); break;
                     case MenuPage.Options: DrawOptionsMenu(); break;
                     case MenuPage.Career: DrawCareerMenu(); break;
+                    case MenuPage.Tutorial: DrawTutorialMenu(); break;
                     default: DrawHomeMenu(); break;
                 }
             }
@@ -220,30 +221,38 @@ namespace CrushHour
             GUI.Label(new Rect(43, 248, 735, 207), "HOUR", menuHeroAccentStyle);
             GUI.Label(new Rect(51, 440, 670, 47), "Keep the crowd safe.", menuCardTitleStyle);
             MenuFill(new Rect(48, 499, 674, 2), MenuInk);
-            if (DrawHomeCommand(new Rect(48, 512, 720, 88), "01", "START GAME", true))
+            if (DrawHomeCommand(new Rect(48, 512, 720, 84), "01", "START GAME", true))
                 deferred.Add(() => menuPage = MenuPage.Maps);
 
-            // Week 10: CONTINUE (a saved round, see CrushHourGame.SaveLoad.cs) and the CAREER page, in compact rows.
+            // Compact rows on the start page: TUTORIAL (week 11) right under START, then CONTINUE (only with a saved round),
+            // CAREER, OPTIONS, QUIT.
             var save = RoundSave.Peek();
-            float y = 612f;
+            float y = 606f;
             int index = 2;
+            const float RowHeight = 46f, RowStep = 50f, RowWidth = 674f;
+            MenuFill(new Rect(48, y - 4, RowWidth, 2), MenuInk);
+            int tutorialsDone = 0;
+            foreach (var t in TutorialList) if (PlayerPrefs.GetInt(TutorialPref(t.id), 0) == 1) tutorialsDone++;
+            if (DrawHomeCommand(new Rect(48, y, RowWidth, RowHeight), $"{index++:00}", "TUTORIAL", false, MenuSelectSound, menuHomeCompactStyle, $"{tutorialsDone}/{TutorialList.Length} DONE"))
+                deferred.Add(() => menuPage = MenuPage.Tutorial);
+            y += RowStep;
             if (save != null)
             {
-                MenuFill(new Rect(48, y - 6, 674, 2), MenuInk);
-                if (DrawHomeCommand(new Rect(48, y, 674, 54), $"{index++:00}", "CONTINUE", false, MenuStartSound, menuHomeCompactStyle, save.Summary))
+                MenuFill(new Rect(48, y - 4, RowWidth, 2), MenuInk);
+                if (DrawHomeCommand(new Rect(48, y, RowWidth, RowHeight), $"{index++:00}", "CONTINUE", false, MenuStartSound, menuHomeCompactStyle, save.Summary))
                     deferred.Add(ContinueFromMenu);
-                y += 60f;
+                y += RowStep;
             }
-            MenuFill(new Rect(48, y - 6, 674, 2), MenuInk);
-            if (DrawHomeCommand(new Rect(48, y, 674, 54), $"{index++:00}", "CAREER", false, MenuSelectSound, menuHomeCompactStyle, $"{Career.TotalStars}/{Career.MaxStars} STARS"))
+            MenuFill(new Rect(48, y - 4, RowWidth, 2), MenuInk);
+            if (DrawHomeCommand(new Rect(48, y, RowWidth, RowHeight), $"{index++:00}", "CAREER", false, MenuSelectSound, menuHomeCompactStyle, $"{Career.TotalStars}/{Career.MaxStars} STARS"))
                 deferred.Add(() => menuPage = MenuPage.Career);
-            y += 60f;
-            MenuFill(new Rect(48, y - 6, 674, 2), MenuInk);
-            if (DrawHomeCommand(new Rect(48, y, 674, 54), $"{index++:00}", "OPTIONS", false, MenuSelectSound, menuHomeCompactStyle))
+            y += RowStep;
+            MenuFill(new Rect(48, y - 4, RowWidth, 2), MenuInk);
+            if (DrawHomeCommand(new Rect(48, y, RowWidth, RowHeight), $"{index++:00}", "OPTIONS", false, MenuSelectSound, menuHomeCompactStyle))
                 deferred.Add(() => menuPage = MenuPage.Options);
-            y += 60f;
-            MenuFill(new Rect(48, y - 6, 674, 2), MenuInk);
-            if (DrawHomeCommand(new Rect(48, y, 674, 54), $"{index:00}", "QUIT", false, MenuBackSound, menuHomeCompactStyle))
+            y += RowStep;
+            MenuFill(new Rect(48, y - 4, RowWidth, 2), MenuInk);
+            if (DrawHomeCommand(new Rect(48, y, RowWidth, RowHeight), $"{index:00}", "QUIT", false, MenuBackSound, menuHomeCompactStyle))
                 deferred.Add(QuitFromMenu);
             MenuFill(new Rect(48, 858, 1504, 2), MenuInk);
         }

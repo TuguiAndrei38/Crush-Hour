@@ -437,7 +437,7 @@ namespace CrushHour
                     AddCircle(t.marker, 0.8f, ChildFoundColor).widthMultiplier = 0.18f;
                     PickChildDestination(t);
                     bool fast = t.foundAt - t.openedAt <= ChildBonusTime;
-                    Log($"Lost child found in {venue.regions[venue.regionOf[FestivalVenue.CellAt(sim.position[child])]].Label}{(fast ? " (in time for the bonus)" : "")}. Radio a unit: PICK UP CHILD.", Severity.Good);
+                    Log($"Lost child found in {venue.regions[venue.regionOf[FestivalVenue.CellAt(sim.position[child])]].Label}{(fast ? " (in time for the bonus)" : "")}. Radio (V): CHILD FOUND to close it, or a unit: PICK UP CHILD.", Severity.Good);
                     PlayRadioClick();
                     return true;
                 }
@@ -475,7 +475,9 @@ namespace CrushHour
             var u = units[unitIndex];
             foreach (var task in cameraTasks)
             {
-                if (task.state != CameraTaskState.Found && task.state != CameraTaskState.Assigned) continue;
+                // Open = reported but not found on camera yet: shown greyed out, so it's clear what's missing.
+                bool notFound = task.state == CameraTaskState.Open;
+                if (!notFound && task.state != CameraTaskState.Found && task.state != CameraTaskState.Assigned) continue;
                 var t = task;
                 bool mine = t.unit == unitIndex;
                 radioItems.Add(new RadioItem
@@ -495,8 +497,8 @@ namespace CrushHour
                         CameraTaskKind.Surfer => SurferMarkerColor,
                         _ => FightMarkerColor,
                     },
-                    enabled = !mine,
-                    reason = mine ? "already on it" : null,
+                    enabled = !mine && !notFound,
+                    reason = notFound ? "find it on camera first" : mine ? "already on it" : null,
                     action = () =>
                     {
                         AssignTask(t, unitIndex);
@@ -504,6 +506,49 @@ namespace CrushHour
                     },
                 });
             }
+        }
+
+        /// <summary>
+        /// First radio wheel: CHILD FOUND for every lost child already spotted on camera. It reports the child to the info
+        /// point and closes the task straight away (same points as handing them over), so finding the child is enough;
+        /// sending a patrol with PICK UP CHILD still works for those who want to walk them over.
+        /// </summary>
+        void AddChildFoundReports()
+        {
+            foreach (var task in cameraTasks)
+            {
+                if (task.kind != CameraTaskKind.LostChild || task.Done || task.state == CameraTaskState.Waiting) continue;
+                var t = task;
+                bool notFound = t.state == CameraTaskState.Open;
+                radioItems.Add(new RadioItem
+                {
+                    label = "CHILD FOUND",
+                    sub = $"{venue.regions[t.region].Code}: report, task done",
+                    color = ChildFoundColor,
+                    enabled = !notFound,
+                    reason = notFound ? "click the child on a camera first" : null,
+                    action = () =>
+                    {
+                        ReportChildFound(t);
+                        CloseRadio();
+                    },
+                });
+            }
+        }
+
+        void ReportChildFound(CameraTask t)
+        {
+            if (t.Done || t.people.Count == 0) return;
+            int child = t.people[0];
+            if (sim.escortedBy[child] >= 0) sim.SetEscort(child, -1);
+            if (t.unit >= 0)
+            {
+                ReturnToPost(units[t.unit]);   // the patrol on the way can go back
+                t.unit = -1;
+            }
+            sim.child[child] = false;          // stewards from the info point have them now
+            Solve(t, $"Control: lost child in {venue.regions[t.region].Code} reported to the info point. Stewards are with them, parent's on the way.",
+                ChildScore + (t.foundAt - t.openedAt <= ChildBonusTime ? ChildFastBonus : 0));
         }
 
         void AssignTask(CameraTask t, int unitIndex)

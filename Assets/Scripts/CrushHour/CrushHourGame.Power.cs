@@ -25,13 +25,13 @@ namespace CrushHour
         void UpdateControlRoomPower()
         {
             if (!InControlRoom || powerCycle == null) return;
-            if (!powerOutagesEnabled)
+            if (!powerOutagesEnabled || (InTutorial && !tutorialPower))   // tutorial: only in the POWER CUT scenario
             {
                 powerCycle.Cancel();
                 controlRoom.SetPowerOut(false);
                 return;
             }
-            bool active = phase == Phase.Live && incidentStarted && !paused;
+            bool active = phase == Phase.Live && (incidentStarted || tutorialPower) && !paused;
             switch (powerCycle.Step(Mathf.Min(Time.unscaledDeltaTime, 0.25f), active))
             {
                 case PowerTransition.Warning:

@@ -198,32 +198,49 @@ namespace CrushHour
                     a.view = BuildAmbulanceView(a);
                     venue.SetDoorBlocked(a.door, true, "Ambulance");
                     PlaySfx("Sfx/police_siren", 0.3f, 0f, 0.92f);
-                    // Load the treated injured, nearest this exit first.
-                    var treated = new List<int>();
-                    for (int i = 0; i < care.Length; i++) if (care[i] == Care.Treated) treated.Add(i);
-                    treated.Sort((x, y) => (sim.position[x] - a.door.Center).sqrMagnitude.CompareTo((sim.position[y] - a.door.Center).sqrMagnitude));
-                    for (int n = 0; n < treated.Count && a.carried < AmbulanceCapacity; n++)
-                    {
-                        int person = treated[n];
-                        care[person] = Care.Carried;
-                        sim.position[person] = new Vector2(-1000f, -1000f);   // off the map (still counted as injured)
-                        a.carried++;
-                        carriedCount++;
-                    }
-                    int points = Mathf.RoundToInt(a.carried * CarriedPoints * difficultySettings.scoreMultiplier);
-                    Log(a.carried > 0
-                        ? $"Ambulance at {a.door.name}: taking {a.carried} injured to hospital (+{points}). The exit is blocked for {AmbulanceStay:0} s."
-                        : $"Ambulance at {a.door.name}: nobody treated to take. Treat the injured first (TREAT INJURED).",
-                        a.carried > 0 ? Severity.Good : Severity.Warning);
+                    int loaded = LoadTreated(a);
+                    int points = Mathf.RoundToInt(loaded * CarriedPoints * difficultySettings.scoreMultiplier);
+                    Log(loaded > 0
+                        ? $"Ambulance at {a.door.name}: taking {loaded} injured to hospital (+{points}). The exit is blocked for {AmbulanceStay:0} s."
+                        : $"Ambulance at {a.door.name}: nobody treated yet. It waits {AmbulanceStay:0} s: anyone patched up meanwhile goes too (TREAT INJURED).",
+                        loaded > 0 ? Severity.Good : Severity.Warning);
                     continue;
+                }
+                // Parked: whoever gets patched up while it waits goes too, until it's full.
+                if (a.carried < AmbulanceCapacity)
+                {
+                    int more = LoadTreated(a);
+                    if (more > 0)
+                        Log($"Ambulance at {a.door.name}: {more} more injured on board (+{Mathf.RoundToInt(more * CarriedPoints * difficultySettings.scoreMultiplier)}), {a.carried}/{AmbulanceCapacity}.", Severity.Good);
                 }
                 a.leaveIn -= dt;
                 if (a.leaveIn > 0f) continue;
                 venue.SetDoorBlocked(a.door, false);
                 if (a.view != null) Destroy(a.view);
                 ambulances.RemoveAt(k);
-                Log($"The ambulance has left {a.door.name}: the exit is open again.", Severity.Info);
+                Log(a.carried > 0 ? $"The ambulance has left {a.door.name} with {a.carried} injured: the exit is open again."
+                                  : $"The ambulance has left {a.door.name} empty: the exit is open again.", Severity.Info);
             }
+        }
+
+        /// <summary>Puts treated injured on board (nearest this exit first) until it's full. Returns how many got on.</summary>
+        int LoadTreated(Ambulance a)
+        {
+            var treated = new List<int>();
+            for (int i = 0; i < care.Length; i++) if (care[i] == Care.Treated) treated.Add(i);
+            if (treated.Count == 0) return 0;
+            treated.Sort((x, y) => (sim.position[x] - a.door.Center).sqrMagnitude.CompareTo((sim.position[y] - a.door.Center).sqrMagnitude));
+            int loaded = 0;
+            for (int n = 0; n < treated.Count && a.carried < AmbulanceCapacity; n++)
+            {
+                int person = treated[n];
+                care[person] = Care.Carried;
+                sim.position[person] = new Vector2(-1000f, -1000f);   // off the map (still counted as injured)
+                a.carried++;
+                carriedCount++;
+                loaded++;
+            }
+            return loaded;
         }
 
         /// <summary>A white van with a red stripe and a blinking light, parked outside the exit.</summary>
