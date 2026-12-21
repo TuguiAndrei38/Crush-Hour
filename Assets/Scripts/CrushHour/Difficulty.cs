@@ -22,14 +22,24 @@ namespace CrushHour
         public int patrolCount;
         /// <summary>Gate crews: how many emergency gates can be open (or opening) at once.</summary>
         public int gateCrews;
+        /// <summary>Week 9: the radio battery at the start of the show (%) and spare batteries on the control room's shelf.</summary>
+        public float radioBattery = 100f;
+        public int spareBatteries = 1;
+        /// <summary>Week 9: police calls per round in the control room (the officers wait off-site until called).</summary>
+        public int policeCalls = 3;
+        /// <summary>Week 9: medical kits (one per person treated) and ambulances per round in the control room.</summary>
+        public int medKits = 6;
+        public int ambulances = 2;
+        /// <summary>Week 9: the event budget (€) in the control room.</summary>
+        public int budget = 5000;
 
         public string Name => difficulty.ToString();
 
         public static DifficultySettings For(Difficulty d) => d switch
         {
-            Difficulty.Easy => new DifficultySettings { difficulty = d, playerCount = 600, drunkFraction = 0.01f, maxBlockedDoors = 1, disasterCount = 1, scoreMultiplier = 1f, patrolCount = 6, gateCrews = 4 },
-            Difficulty.Medium => new DifficultySettings { difficulty = d, playerCount = 1400, drunkFraction = 0.02f, maxBlockedDoors = 2, disasterCount = 2, scoreMultiplier = 1.5f, patrolCount = 5, gateCrews = 3 },
-            _ => new DifficultySettings { difficulty = Difficulty.Hard, playerCount = 2000, drunkFraction = 0.02f, maxBlockedDoors = 3, disasterCount = 3, scoreMultiplier = 2f, patrolCount = 4, gateCrews = 3 },
+            Difficulty.Easy => new DifficultySettings { difficulty = d, playerCount = 600, drunkFraction = 0.01f, maxBlockedDoors = 1, disasterCount = 1, scoreMultiplier = 1f, patrolCount = 6, gateCrews = 4, radioBattery = 100f, spareBatteries = 1, policeCalls = 4, medKits = 8, ambulances = 2, budget = 6000 },
+            Difficulty.Medium => new DifficultySettings { difficulty = d, playerCount = 1400, drunkFraction = 0.02f, maxBlockedDoors = 2, disasterCount = 2, scoreMultiplier = 1.5f, patrolCount = 5, gateCrews = 3, radioBattery = 80f, spareBatteries = 1, policeCalls = 3, medKits = 6, ambulances = 2, budget = 5000 },
+            _ => new DifficultySettings { difficulty = Difficulty.Hard, playerCount = 2000, drunkFraction = 0.02f, maxBlockedDoors = 3, disasterCount = 3, scoreMultiplier = 2f, patrolCount = 4, gateCrews = 3, radioBattery = 65f, spareBatteries = 0, policeCalls = 2, medKits = 4, ambulances = 2, budget = 4000 },
         };
 
         // Star thresholds (shared by the game, the menu text and the headless tests).

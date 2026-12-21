@@ -30,6 +30,8 @@ namespace CrushHour
             var right = new Vector3(-0.57f, 0.75f + 0.075f, DeskPos.z - 0.445f);
             (LogTitle, LogText) = InfoScreen("Incident Log Screen", left, "INCIDENT LOG");
             (TeamTitle, TeamText) = InfoScreen("Team Screen", right, "TEAM");
+            // week 9: RESOURCES, a smaller screen further out on the operator's left, clear of the log screen's view
+            (ResourceTitle, ResourceText) = InfoScreen("Resources Screen", new Vector3(0.98f, 0.75f + 0.08f, DeskPos.z - 0.2f), "RESOURCES", 0.30f, 0.20f);
             SetupClock();
         }
 
@@ -39,6 +41,8 @@ namespace CrushHour
             SetInfoTextPower(LogText, powered);
             SetInfoTextPower(TeamTitle, powered);
             SetInfoTextPower(TeamText, powered);
+            SetInfoTextPower(ResourceTitle, powered);
+            SetInfoTextPower(ResourceText, powered);
             SetInfoTextPower(ClockText, powered);
             SetInfoTextPower(crewText, powered);
         }
@@ -48,7 +52,7 @@ namespace CrushHour
             if (text != null && text.TryGetComponent<Renderer>(out var renderer)) renderer.enabled = powered;
         }
 
-        (TextMesh title, TextMesh body) InfoScreen(string name, Vector3 localCenter, string heading)
+        (TextMesh title, TextMesh body) InfoScreen(string name, Vector3 localCenter, string heading, float width = InfoWidth, float height = InfoHeight)
         {
             var root = new GameObject(name).transform;
             root.SetParent(Root, false);
@@ -57,19 +61,19 @@ namespace CrushHour
             root.localRotation = Quaternion.LookRotation(-InfoNormal, InfoUp);
 
             // the bezel (its back reaches down to the desk) and the glass
-            Prim(root, PrimitiveType.Cube, RoomMaterial("M_Monitor_Plastic"), new Vector3(0f, 0f, 0.03f), new Vector3(InfoWidth + 0.03f, InfoHeight + 0.03f, 0.06f), Quaternion.identity);
+            Prim(root, PrimitiveType.Cube, RoomMaterial("M_Monitor_Plastic"), new Vector3(0f, 0f, 0.03f), new Vector3(width + 0.03f, height + 0.03f, 0.06f), Quaternion.identity);
             var glass = new Material(RoomMaterial("M_Board_CrewScreen")) { name = name + " glass" };
             glass.SetColor("_BaseColor", new Color(0.02f, 0.03f, 0.04f));
             glass.EnableKeyword("_EMISSION");
             glass.SetColor("_EmissionColor", new Color(0.015f, 0.03f, 0.05f));
             ownedBoardMaterials.Add(glass);
             // The glass sits 3 mm in front of the bezel face and the text 3 mm in front of the glass (no z-fighting flicker).
-            Prim(root, PrimitiveType.Quad, glass, new Vector3(0f, 0f, -0.003f), new Vector3(InfoWidth, InfoHeight, 1f), Quaternion.identity);
+            Prim(root, PrimitiveType.Quad, glass, new Vector3(0f, 0f, -0.003f), new Vector3(width, height, 1f), Quaternion.identity);
 
-            var title = InfoText(root, name + " title", new Vector3(-InfoWidth * 0.47f, InfoHeight * 0.45f, -0.006f), 0.016f, TextAnchor.UpperLeft);
+            var title = InfoText(root, name + " title", new Vector3(-width * 0.47f, height * 0.45f, -0.006f), 0.016f, TextAnchor.UpperLeft);
             title.text = $"<b>{heading}</b>";
             title.color = new Color(1f, 0.78f, 0.2f);
-            var body = InfoText(root, name + " text", new Vector3(-InfoWidth * 0.47f, InfoHeight * 0.28f, -0.006f), 0.0105f, TextAnchor.UpperLeft);
+            var body = InfoText(root, name + " text", new Vector3(-width * 0.47f, height * 0.45f - 0.038f, -0.006f), 0.0105f, TextAnchor.UpperLeft);
             body.color = new Color(0.85f, 0.9f, 0.95f);
             return (title, body);
         }

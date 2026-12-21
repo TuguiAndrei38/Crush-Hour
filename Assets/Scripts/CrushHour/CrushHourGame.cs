@@ -61,6 +61,17 @@ namespace CrushHour
             public bool hasAnnounced;
             /// <summary>Door (index into venue.doors) this unit is clearing right now, -1 none. Its ring is off meanwhile.</summary>
             public int clearingDoor = -1;
+            /// <summary>Police in the control room (week 9): off-site until called, then en route / on scene / leaving.</summary>
+            public PoliceDuty duty;
+            public int dutyRegion = -1;
+            public float dutyTimer, dutyEta;
+            /// <summary>Injured person this unit is going to treat (-1 none), time spent with them, and where it was sent.</summary>
+            public int treating = -1;
+            public float treatTimer;
+            public Vector2 treatGoal;
+            /// <summary>Patrols in the control room (week 9): stamina 0–100, a break (walking to it while restTimer &lt; 0), spent at 0.</summary>
+            public float stamina = 100f, restTimer, ringShown;
+            public bool onBreak, exhausted, calming;
             public string Name => label ?? $"{RoleName(role)} {number}";
         }
 
@@ -401,6 +412,7 @@ namespace CrushHour
 
             BuildVenueViews();
             SpawnUnits();
+            SetupPolice(); // control room: the police wait off-site until called (week 9)
             BuildLandscape(); // the world around the venue (kept until the map changes)
             ApplyTimeOfDay(); // day or night for this level (sky, sun/moon, ambient, fog, floodlights)
             regionOrderCooldown = new float[venue.regions.Count];
@@ -412,6 +424,9 @@ namespace CrushHour
                 SetupMinimapMarkers();
                 SetupEvening(); // late arrivals queue at the entrances
             }
+            SetupBattery(); // control room: the walkie-talkie battery (null elsewhere)
+            SetupMedical(); // control room: injured care, medical kits, ambulances
+            SetupBudget();  // control room: the event budget and the briefing shop
 
             Log($"{sim.count} people are at {MapTitle}. {(IsNight ? "It's a night show: the floodlights are on." : "It's a day show.")}");
             Log("Get ready: place your team and barriers, then start the show.");
@@ -712,10 +727,15 @@ namespace CrushHour
             MoveUnits(dt);
             UpdateEscorts(dt);
             UpdateCameraTasks(dt);
+            UpdatePolice(dt);
+            UpdateMedical(dt);
+            UpdateStamina(dt);
+            UpdateBudget(dt);
             UpdateEvening(dt);
             UpdateDoorClearing(dt);
             sim.Step(dt, venue, incidentStarted);
             sim.ApplyStewards(patrolPositions, dt, incidentStarted, crowd.patrolRadius);
+            if (tiredPatrolPositions.Count > 0) sim.ApplyStewards(tiredPatrolPositions, dt, incidentStarted, TiredRing); // tired patrols: 4 m ring
             UpdateThroughput(dt);
             for (int r = 0; r < regionOrderCooldown.Length; r++) regionOrderCooldown[r] = Mathf.Max(0f, regionOrderCooldown[r] - dt);
             if (!incidentStarted) return;
@@ -1024,7 +1044,7 @@ namespace CrushHour
         {
             foreach (var u in units)
             {
-                if (u.role != Role.Megaphone || u.escortPhase == EscortPhase.Escorting || u.clearingDoor >= 0) continue; // hands full
+                if (u.role != Role.Megaphone || !OnDuty(u) || u.escortPhase == EscortPhase.Escorting || u.clearingDoor >= 0) continue; // hands full / off-site
                 u.announceTimer -= dt;
                 if (u.announceTimer > 0f) continue;
                 u.announceTimer = policeAnnounceInterval;
@@ -1039,6 +1059,7 @@ namespace CrushHour
         void MoveUnits(float dt)
         {
             patrolPositions.Clear();
+            tiredPatrolPositions.Clear();
             foreach (var u in units)
             {
                 float budget = UnitSpeed(u) * dt;
@@ -1066,7 +1087,8 @@ namespace CrushHour
                 }
                 u.clearingDoor = ClearingDoorFor(u);
                 // While walking someone out or clearing a door, the unit isn't calming anyone.
-                if (u.role == Role.Patrolman && u.escortPhase != EscortPhase.Escorting && u.clearingDoor < 0) patrolPositions.Add(u.position);
+                if (u.role == Role.Patrolman && u.escortPhase != EscortPhase.Escorting && u.clearingDoor < 0 && PatrolRing(u) > 0f)
+                    (Tired(u) ? tiredPatrolPositions : patrolPositions).Add(u.position);   // tired: smaller ring; resting: none
             }
         }
 
@@ -1085,7 +1107,7 @@ namespace CrushHour
         }
 
         float UnitSpeed(Unit u) =>
-            (u.role == Role.Patrolman ? patrolSpeed : policeSpeed) * (u.escortPhase == EscortPhase.Escorting ? EscortSpeedFactor : 1f);
+            (u.role == Role.Patrolman ? patrolSpeed : policeSpeed) * (u.escortPhase == EscortPhase.Escorting ? EscortSpeedFactor : 1f) * StaminaSpeed(u);
 
         // ---------------------------------------------------------------- Blocked doors
 
@@ -1094,7 +1116,7 @@ namespace CrushHour
         {
             if (u.path.Count > 0 || u.escortPhase != EscortPhase.None) return -1;
             for (int d = 0; d < venue.doors.Count; d++)
-                if (venue.doors[d].blocked && FestivalVenue.CanReachToClear(venue.doors[d], u.position)) return d;
+                if (venue.doors[d].blocked && !AmbulanceAt(venue.doors[d]) && FestivalVenue.CanReachToClear(venue.doors[d], u.position)) return d;
             return -1;
         }
 
@@ -1123,6 +1145,7 @@ namespace CrushHour
         {
             if (index < 0) return;
             var u = units[index];
+            if (RefuseExhausted(u)) return;
             int front = venue.DoorFrontCell(door);
             var path = front >= 0 ? venue.FindPath(u.position, FestivalVenue.CellCenter(front)) : null;
             if (path == null)
@@ -1223,6 +1246,7 @@ namespace CrushHour
         void StartEscort(int unitIndex, int person)
         {
             var u = units[unitIndex];
+            if (RefuseExhausted(u)) return;
             CancelEscort(u);
             for (int k = 0; k < units.Count; k++)
                 if (units[k].escortee == person || units[k].group.Contains(person)) CancelEscort(units[k]); // someone else was on it
@@ -1454,6 +1478,9 @@ namespace CrushHour
             finalScore = difficultySettings.Score(finalSafe, finalInjured, finalTrapped, finalDrunkInside, finalAttacks, evacuationTime, evacuationTimeLimit);
             CloseEvening();
             finalScore += CameraTaskScore + MomentScore; // control room camera tasks and evening moments (already × difficulty and combo)
+            finalScore -= policePenalty;                 // police backup requested beyond the round's calls
+            finalScore += MedicalScore;                  // injured taken by ambulance, minus those gone critical
+            finalScore += BudgetScore;                   // 1 point per 10 € of budget left
 
             int drunkTotal = 0;
             for (int i = 0; i < sim.count; i++)
@@ -1504,7 +1531,7 @@ namespace CrushHour
             }
         }
 
-        int FreeGateCrews => Mathf.Max(0, difficultySettings.gateCrews - GateCrewsInUse);
+        int FreeGateCrews => Mathf.Max(0, TotalGateCrews - GateCrewsInUse);
 
         /// <summary>
         /// Opens or closes a gate. Opening needs a free gate crew (the difficulty has only a few), so the player has to
@@ -1514,8 +1541,8 @@ namespace CrushHour
         {
             if (!gate.open && FreeGateCrews <= 0)
             {
-                Log($"No free gate crew for {gate.name}. All {difficultySettings.gateCrews} crews are on other gates: close one first.", Severity.Warning);
-                ShowBanner("NO FREE GATE CREW", $"You have {difficultySettings.gateCrews} gate crews. Close a gate to free one.", Severity.Warning);
+                Log($"No free gate crew for {gate.name}. All {TotalGateCrews} crews are on other gates: close one first.", Severity.Warning);
+                ShowBanner("NO FREE GATE CREW", $"You have {TotalGateCrews} gate crews. Close a gate to free one.", Severity.Warning);
                 return false;
             }
             gate.open = !gate.open;
@@ -1643,7 +1670,7 @@ namespace CrushHour
             }
 
             int index = selectedUnit >= 0 ? selectedUnit : NearestUnit(ground, float.MaxValue);
-            if (index < 0) return;
+            if (index < 0 || RefuseExhausted(units[index])) return;
             if (units[index].escortPhase != EscortPhase.None)
             {
                 CancelEscort(units[index]); // a new move order replaces the escort
@@ -1665,6 +1692,7 @@ namespace CrushHour
             float bestSq = maxDistance * maxDistance;
             for (int i = 0; i < units.Count; i++)
             {
+                if (!OnDuty(units[i])) continue;
                 float d = (units[i].position - point).sqrMagnitude;
                 if (d < bestSq)
                 {
@@ -1681,7 +1709,7 @@ namespace CrushHour
             foreach (int c in LineCells(from, to))
             {
                 if (venue.cells[c] != CellType.Open) continue;
-                if (barriersUsed >= barrierBudget)
+                if (barriersUsed >= BarrierBudget)
                 {
                     outOfBudget = true;
                     break;
@@ -1691,7 +1719,7 @@ namespace CrushHour
                 barrierViews[c] = CreateBlock("Barrier", new RectInt(c % W, c / W, 1, 1), 1f, BarrierColor, 0.1f);
                 barriersUsed++;
             }
-            if (outOfBudget) Log($"Out of barriers ({barrierBudget} sections). Right-click a barrier to pick it up.", Severity.Warning);
+            if (outOfBudget) Log($"Out of barriers ({BarrierBudget} sections). Right-click a barrier to pick it up.", Severity.Warning);
         }
 
         void RemoveBarrier(int cell)
@@ -1904,7 +1932,8 @@ namespace CrushHour
                 var u = units[i];
                 u.root.position = new Vector3(u.position.x, 0f, u.position.y);
                 u.ring.widthMultiplier = i == selectedUnit ? 0.35f : 0.12f;
-                bool ringOn = u.escortPhase != EscortPhase.Escorting && u.clearingDoor < 0; // no calming while walking someone out or clearing a door
+                bool ringOn = u.escortPhase != EscortPhase.Escorting && u.clearingDoor < 0 && (u.role != Role.Patrolman || PatrolRing(u) > 0f); // no calming while walking someone out, clearing a door or resting
+                UpdateRingSize(u);
                 if (u.ring.enabled != ringOn) u.ring.enabled = ringOn;
                 if (u.orderDoor >= 0) UpdateOrderArrow(u);
                 if (u.wave == null) continue;
@@ -2629,7 +2658,7 @@ namespace CrushHour
 
         // ---------------------------------------------------------------- 01 — Your team
 
-        string UnitStatus(Unit u) => u.escortPhase switch
+        string UnitStatus(Unit u) => u.treating >= 0 ? (u.path.Count > 0 ? "TO INJURED" : "TREATING") : u.escortPhase switch
         {
             EscortPhase.Fetching => "FETCHING",
             EscortPhase.Escorting => "ESCORTING",
@@ -2788,7 +2817,7 @@ namespace CrushHour
             var items = new List<(string number, string label, string extra, int kind, System.Action action)>
             {
                 ("1", "COMMAND", null, tool == Tool.Command ? 1 : 0, () => SetTool(Tool.Command)),
-                ("2", "BARRIERS", (barrierBudget - barriersUsed).ToString(), tool == Tool.Barrier ? 1 : 0, () => SetTool(Tool.Barrier)),
+                ("2", "BARRIERS", (BarrierBudget - barriersUsed).ToString(), tool == Tool.Barrier ? 1 : 0, () => SetTool(Tool.Barrier)),
             };
             if (planning) items.Add(("ENTER", "OPEN THE VENUE", null, 2, () => deferred.Add(StartShow)));
 
@@ -3132,7 +3161,7 @@ namespace CrushHour
                 int free = 0;
                 foreach (int c in LineCells(dragStartCell, cell))
                     if (venue.cells[c] == CellType.Open) free++;
-                text = $"{free} barrier sections ({barrierBudget - barriersUsed} left)";
+                text = $"{free} barrier sections ({BarrierBudget - barriersUsed} left)";
             }
             else if (hovered >= 0) text = $"<b>{units[hovered].Name}</b>\n{RoleDescription(units[hovered].role)}";
             else if (sim.NearestDrunk(ground, 1.2f) is int drunkPerson && drunkPerson >= 0)
@@ -3216,6 +3245,7 @@ namespace CrushHour
             WelcomeStep("3", "KEEP THEM CALM", "Panicked crowds push and crush, and too much panic causes panic attacks. Put patrols where queues form: they line people up with room to breathe.");
             if (InControlRoom && powerOutagesEnabled)
                 WelcomeStep("4", "RESTORE POWER", "During an emergency the breaker may trip. Press C to stand, walk to the rear service door, press E to open it, then hold E at the outside panel to raise the breaker. The radio stays on battery; existing evacuation orders keep running.");
+            if (InControlRoom) DrawShop();   // week 9: spend the event budget before the show
             GUILayout.EndScrollView();
             GUILayout.EndArea();
 
@@ -3279,6 +3309,10 @@ namespace CrushHour
                 ResultRow("Moments", MomentSummary, momentScore >= 0 ? ExitGreen : WarningColor);
             }
             else if (CameraTasksCounted > 0) ResultRow("Camera tasks", CameraTaskSummary, CameraTasksSolved == CameraTasksCounted ? ExitGreen : WarningColor);
+            if (BatterySummary != null) ResultRow("Radio battery", BatterySummary, ordersLost > 0 ? WarningColor : Ink);
+            if (BudgetSummary != null) ResultRow("Budget", BudgetSummary, Ink);
+            if (MedicalSummary != null) ResultRow("Medical", MedicalSummary, criticalCount > 0 ? Red : Ink);
+            if (PoliceSummary != null) ResultRow("Police calls", PoliceSummary, policeWasted > 0 || policeBackups > 0 ? WarningColor : Ink);
             ResultRow("Evacuation time", FormatTime(evacuationTime), Ink);
             ResultRow("Difficulty", DifficultyLabel, Ink);
             ResultRow("Score", finalScore.ToString(), Red);

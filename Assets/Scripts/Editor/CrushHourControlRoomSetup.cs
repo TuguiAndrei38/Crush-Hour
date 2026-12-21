@@ -73,6 +73,7 @@ static class CrushHourControlRoomSetup
         room.chairModel = Load("OperatorChair");
         room.cctvModel = Load("Cctv_Camera");
         room.walkieModel = Load("WalkieTalkie");
+        room.chargerModel = Load("ChargerDock");
         room.litMaterial = game.litMaterial;
         // The menu's PLAY uses the difficulty's real crowd size; pressing Play in this scene directly does too.
         game.crowdSizeOverride = 0;

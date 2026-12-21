@@ -1,0 +1,13 @@
+# Crush Hour – charger dock materials
+newmtl M_Charger_Body
+Kd 0.060 0.062 0.068
+newmtl M_Charger_Slot
+Kd 0.015 0.015 0.017
+newmtl M_Charger_Contacts
+Kd 0.75 0.62 0.30
+newmtl M_Charger_Screen
+Kd 0.015 0.020 0.025
+newmtl M_Charger_LED
+Kd 0.10 0.85 0.25
+newmtl M_Charger_Rubber
+Kd 0.020 0.020 0.022

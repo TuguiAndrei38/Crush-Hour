@@ -21,6 +21,8 @@ namespace CrushHour
             public string label, sub, reason;
             public Color color;
             public bool enabled = true;
+            /// <summary>Opens another wheel (not an order: no battery used, never delayed).</summary>
+            public bool submenu;
             public Action action;
         }
 
@@ -51,7 +53,7 @@ namespace CrushHour
 
             if (radioStage == RadioStage.Closed)
             {
-                if (keyboard.vKey.wasPressedThisFrame) OpenTargets();
+                if (keyboard.vKey.wasPressedThisFrame && RadioUsable()) OpenTargets();
             }
             else
             {
@@ -75,7 +77,7 @@ namespace CrushHour
                     {
                         radioPointer = Vector2.zero;
                         PlayRadioClick();
-                        radioItems[i].action?.Invoke();
+                        RunRadioItem(radioItems[i]);   // battery: drains, may be delayed or lost (CrushHourGame.Battery.cs)
                     }
                 }
                 radioBusy = true;
@@ -85,6 +87,7 @@ namespace CrushHour
 
         void CloseRadio()
         {
+            if (runningDelayedOrder) return;   // an order arriving late must not close a wheel opened since
             radioStage = RadioStage.Closed;
             radioItems.Clear();
             radioUnit = -1;
@@ -134,6 +137,7 @@ namespace CrushHour
         void OpenTargets()
         {
             PlayRadioClick();
+            DrainRadio(WheelDrain);
             radioStage = RadioStage.Target;
             radioTitle = "RADIO\nwho?";
             radioItems.Clear();
@@ -141,16 +145,20 @@ namespace CrushHour
             for (int i = 0; i < units.Count; i++)
             {
                 var u = units[i];
+                if (!OnDuty(u)) continue;   // off-site police come through CALL POLICE below
                 int index = i;
                 bool police = u.role == Role.Megaphone;
                 radioItems.Add(new RadioItem
                 {
                     label = police ? Callsign(u).ToUpperInvariant() : $"{Callsign(u)} PATROL",
-                    sub = police ? "Police (anywhere)" : u.homeRegion >= 0 ? venue.regions[u.homeRegion].name : "Patrol",
+                    sub = police ? (PoliceLimited ? PoliceStatus(u) : "Police (anywhere)") : u.homeRegion >= 0 ? venue.regions[u.homeRegion].name : "Patrol",
                     color = RadioColor(u),
                     action = () => OpenCommands(index),
                 });
             }
+            AddPoliceCallItem();   // control room: CALL POLICE / REQUEST BACKUP (week 9)
+            AddAmbulanceItem();    // control room: AMBULANCE → an open exit (week 9)
+            AddCrewItem();         // control room: EXTRA GATE CREW for 60 s, paid from the budget (week 9)
         }
 
         void OpenCommands(int unitIndex)
@@ -192,6 +200,7 @@ namespace CrushHour
 
             AddTaskCommands(unitIndex);    // PICK UP CHILD / BREAK UP FIGHT / CATCH SURFER ... once found on camera
             AddEveningCommands(unitIndex); // STEP BACK while a drop is counting down
+            AddMedicalCommands(unitIndex); // TREAT INJURED (week 9)
 
             bool escorting = u.escortPhase == EscortPhase.Escorting;
             radioItems.Add(new RadioItem
@@ -218,6 +227,7 @@ namespace CrushHour
                 color = new Color(0.95f, 0.45f, 0.3f),
                 enabled = blocked > 0,
                 reason = blocked > 0 ? null : "no blocked exit",
+                submenu = true,
                 action = () => OpenPickDoor(unitIndex),
             });
             radioItems.Add(new RadioItem
@@ -225,6 +235,7 @@ namespace CrushHour
                 label = "GO TO ZONE",
                 sub = "choose",
                 color = new Color(0.7f, 0.9f, 0.6f),
+                submenu = true,
                 action = () => OpenPickZone(unitIndex),
             });
             radioItems.Add(new RadioItem
@@ -240,6 +251,8 @@ namespace CrushHour
                     CloseRadio();
                 },
             });
+            AddStaminaCommands(unitIndex);   // TAKE A BREAK; an exhausted patrol takes nothing else (week 9)
+            ApplyWeakSignal();   // battery below 10 %: only half the orders get through (evacuations always do)
         }
 
         void OpenPickDoor(int unitIndex)
